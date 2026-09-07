@@ -1,0 +1,19 @@
+{
+    "author": [
+        "nedyaR"
+    ],
+    "install_msg": "Thanks for installing Hermes.\n\nThe bot owner must configure the API server first:\n[p]hermes api url <url>\n[p]hermes api key <key>\n\nThen an admin can assign a channel with [p]hermes channel and enable it with [p]hermes toggle.",
+    "name": "Hermes",
+    "short": "Link a Hermes agent API server to a Discord text channel.",
+    "description": "Connect a Hermes agent API server (OpenAI-compatible endpoint) to your Red bot and chat with the agent in an assigned text channel. Conversations are shared per channel and state is managed server-side via the Hermes /v1/responses named conversations feature.",
+    "notes": "Requires a running Hermes agent gateway with the API server enabled (https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server).",
+    "tags": [
+        "ai",
+        "chat",
+        "hermes",
+        "agent",
+        "llm"
+    ],
+    "requirements": [],
+    "end_user_data_statement": "This cog stores per-guild settings (assigned channel, trigger mode, and a server-side conversation identifier). No message content is persisted by the cog; messages are forwarded to the configured Hermes API server. Use the cog's commands to delete guild settings."
+}
