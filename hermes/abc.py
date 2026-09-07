@@ -30,6 +30,16 @@ class MixinMeta(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def get_dm_reply(self, user_id: int, text: str) -> str:
+        """Send text to the Hermes agent on behalf of a user and return the reply text"""
+        raise NotImplementedError
+
+    @abstractmethod
     async def reset_conversation(self, guild_id: int) -> str:
         """Start a new conversation for the guild and return its name"""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def reset_dm_conversation(self, user_id: int) -> str:
+        """Start a new personal conversation for the user and return its name"""
         raise NotImplementedError

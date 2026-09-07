@@ -26,6 +26,11 @@ DEFAULT_GUILD = {
     "conversation": None,
 }
 
+DEFAULT_USER = {
+    "enabled": False,
+    "conversation": None,
+}
+
 
 class Hermes(
     HermesCommands,
@@ -40,6 +45,7 @@ class Hermes(
         self.config = Config.get_conf(self, identifier=8941276531, force_registration=True)
         self.config.register_global(**DEFAULT_GLOBAL)
         self.config.register_guild(**DEFAULT_GUILD)
+        self.config.register_user(**DEFAULT_USER)
         self._client: Optional[HermesClient] = None
         self._locks: dict = {}
 
@@ -81,4 +87,20 @@ class Hermes(
         guild_id = guild.id if hasattr(guild, "id") else guild
         conversation = f"discord-{guild_id}-{uuid.uuid4().hex[:12]}"
         await self.config.guild_from_id(guild_id).conversation.set(conversation)
+        return conversation
+
+    async def get_dm_reply(self, user_id: int, text: str) -> str:
+        """Send text to the Hermes agent on behalf of a user and return the reply text"""
+        client = await self._get_client()
+        conversation = await self.config.user_from_id(user_id).conversation()
+        if not conversation:
+            conversation = await self.reset_dm_conversation(user_id)
+        data = await client.responses(build_payload(text, conversation))
+        return extract_text(data)
+
+    async def reset_dm_conversation(self, user) -> str:
+        """Start a new personal conversation for the user and return its name"""
+        user_id = user.id if hasattr(user, "id") else user
+        conversation = f"discord-dm-{user_id}-{uuid.uuid4().hex[:12]}"
+        await self.config.user_from_id(user_id).conversation.set(conversation)
         return conversation

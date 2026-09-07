@@ -6,17 +6,13 @@ import discord
 from redbot.core import commands
 
 from ..api import HermesAPIError, HermesNotConfigured
+from .guild_cmds import GuildCommands
 
 
 class ApiCommands:
     """Owner-only commands for the Hermes API server connection"""
 
-    @commands.group(name="api")
-    @commands.is_owner()
-    async def hermes_api(self, ctx: commands.Context):
-        """Manage the Hermes API server connection (bot owner only)"""
-
-    @hermes_api.command(name="url")
+    @GuildCommands.hermes_api.command(name="url")
     async def api_url(self, ctx: commands.Context, url: str):
         """Set the Hermes API server URL
 
@@ -26,7 +22,7 @@ class ApiCommands:
         await self._reset_client()
         await ctx.send(f"Hermes API server URL set to `{url.rstrip('/')}`.")
 
-    @hermes_api.command(name="key")
+    @GuildCommands.hermes_api.command(name="key")
     async def api_key(self, ctx: commands.Context, key: str):
         """Set the Hermes API server bearer key"""
         await self.config.key.set(key)
@@ -35,7 +31,7 @@ class ApiCommands:
             await ctx.message.delete()
         await ctx.send("Hermes API server key set.")
 
-    @hermes_api.command(name="test")
+    @GuildCommands.hermes_api.command(name="test")
     async def api_test(self, ctx: commands.Context):
         """Test the connection to the Hermes API server"""
         try:

@@ -45,14 +45,31 @@ def should_respond(message: discord.Message, bot, channel_id: int, enabled: bool
     return True
 
 
+def should_respond_dm(message: discord.Message, enabled: bool) -> bool:
+    """Decide whether the bot should respond to a direct message.
+
+    Rules:
+    - never respond to bots or to non-DM messages
+    - only respond while the user has DMs enabled
+    """
+    if message.author.bot or message.guild is not None:
+        return False
+    return enabled
+
+
 class HermesListener:
     """on_message listener for the Hermes cog"""
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        if message.author.bot or not message.guild:
+        if message.author.bot:
             return
+        if message.guild is None:
+            await self._handle_dm(message)
+        else:
+            await self._handle_guild_message(message)
 
+    async def _handle_guild_message(self, message: discord.Message):
         guild_conf = self.config.guild(message.guild)
         channel_id = await guild_conf.channel()
         if not channel_id or message.channel.id != channel_id:
@@ -75,25 +92,59 @@ class HermesListener:
         lock = self._locks.setdefault(message.channel.id, asyncio.Lock())
         async with message.channel.typing():
             async with lock:
-                try:
-                    reply = await self.get_reply(message.guild.id, content)
-                except HermesNotConfigured:
-                    await message.channel.send(
-                        "The Hermes API server is not configured yet. The bot owner must run "
-                        "`[p]hermes api url` and `[p]hermes api key`."
-                    )
-                    return
-                except HermesAPIError as e:
-                    await message.channel.send(f"Hermes API error: {e}")
-                    return
-                except asyncio.TimeoutError:
-                    await message.channel.send("The Hermes agent took too long to respond.")
-                    return
-                except aiohttp.ClientError as e:
-                    await message.channel.send(f"Could not reach the Hermes API server: {e}")
-                    return
+                reply = await self._get_reply_safely(
+                    message.channel, lambda: self.get_reply(message.guild.id, content)
+                )
+        if reply is None:
+            return
+        await self._send_reply(message.channel, reply)
 
+    async def _handle_dm(self, message: discord.Message):
+        user_conf = self.config.user(message.author)
+        if not await user_conf.enabled():
+            return
+
+        ctx = await self.bot.get_context(message)
+        if ctx.valid:
+            return
+
+        if not should_respond_dm(message, True):
+            return
+
+        content = clean_bot_mentions(message.content, self.bot.user.id)
+        if not content:
+            return
+
+        lock = self._locks.setdefault(message.channel.id, asyncio.Lock())
+        async with message.channel.typing():
+            async with lock:
+                reply = await self._get_reply_safely(
+                    message.channel, lambda: self.get_dm_reply(message.author.id, content)
+                )
+        if reply is None:
+            return
+        await self._send_reply(message.channel, reply)
+
+    async def _get_reply_safely(self, channel, get_reply) -> str:
+        """Call get_reply and send error messages to the channel; return None on failure"""
+        try:
+            return await get_reply()
+        except HermesNotConfigured:
+            await channel.send(
+                "The Hermes API server is not configured yet. The bot owner must run "
+                "`[p]hermes api url` and `[p]hermes api key`."
+            )
+        except HermesAPIError as e:
+            await channel.send(f"Hermes API error: {e}")
+        except asyncio.TimeoutError:
+            await channel.send("The Hermes agent took too long to respond.")
+        except aiohttp.ClientError as e:
+            await channel.send(f"Could not reach the Hermes API server: {e}")
+        return None
+
+    @staticmethod
+    async def _send_reply(channel, reply: str):
         if not reply:
             reply = "*(The Hermes agent returned an empty response.)*"
         for page in pagify(reply):
-            await message.channel.send(page)
+            await channel.send(page)
