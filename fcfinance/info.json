@@ -1,0 +1,22 @@
+{
+    "author": [
+        "nedyaR"
+    ],
+    "min_bot_version": "3.5.0",
+    "install_msg": "Thanks for installing FCFinance.\n\nSetup steps:\n1. Share your Google Sheet as Editor with a Google Service Account email.\n2. Configure the Service Account JSON as bot owner:\n   [p]fcfinance setup serviceaccount <json_or_attachment>\n3. Link the sheet in your Discord server:\n   [p]fcfinance config sheet <spreadsheet_id_or_url>\n   [p]fcfinance setup test\n4. Optional: set alert channel & polling interval:\n   [p]fcfinance config channel #fc-finance\n   [p]fcfinance config poll 5\n\nSee `[p]help fcfinance` for all commands.",
+    "name": "FCFinance",
+    "short": "Track and log FFXIV Free Company finances synced with Google Sheets.",
+    "description": "Integrates Red-DiscordBot with an FFXIV Free Company Google Sheet ledger (Astrovalian Finance Report schema). Query live treasury KPIs, member deposit shares, active compound-interest loans, submersible fleet ROI & workshop consumables, record in-game Company Chest Gil audits, append transactions directly to FormRecord(Current), and post embed alerts when new transactions appear.",
+    "notes": "Requires a Google Cloud Service Account JSON key with the Google Sheets API enabled and Editor permission on the target spreadsheet.",
+    "tags": [
+        "ffxiv",
+        "finance",
+        "free-company",
+        "google-sheets",
+        "submarines"
+    ],
+    "requirements": [
+        "cryptography"
+    ],
+    "end_user_data_statement": "This cog stores per-guild configuration (spreadsheet ID, optional Google Form URL, notification channel ID, logger role ID, polling interval, and recent ledger deduplication keys) and the bot owner's Google Service Account credentials globally. Character names and transaction details typed by users in Discord commands are forwarded to the configured Google Sheet. Use the cog's setup/config commands to clear stored credentials or guild settings."
+}
