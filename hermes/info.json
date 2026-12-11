@@ -16,5 +16,5 @@
         "relay"
     ],
     "requirements": [],
-    "end_user_data_statement": "This cog stores per-guild settings (enabled channels, thread rules, mention rules, and allowlisted user/role IDs), global DM access lists (user/role IDs), global Relay connection settings (host, port, gateway ID, and shared HMAC secret), and per-user DM opt-in flags. Message content, attachments, and media uploads under 25 MiB are forwarded in memory to the connected Hermes gateway and are not saved to Red Config. Use [p]hermes and [p]hermesdm commands to clear settings."
+    "end_user_data_statement": "This cog stores per-guild settings (enabled channels, thread rules, mention rules, allowlisted user/role IDs, and Economy pricing rules), global DM access lists (user/role IDs), global Relay connection settings (host, port, gateway ID, and shared HMAC secret), per-user DM opt-in flags, and per-member/per-user usage and Economy spend statistics. Message content, attachments, and media uploads under 25 MiB are forwarded in memory to the connected Hermes gateway and are not saved to Red Config. Use [p]hermes, [p]hermesdm, [p]hermes economy resetstats, or Red's user data deletion commands to clear stored data."
 }

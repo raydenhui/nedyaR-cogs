@@ -114,6 +114,23 @@ See [SPEC.md](SPEC.md) for the full specification.
 
    Only the bot owner can change `[p]hermes profile` rules, and `hermes profile` is hard-blocked from MCP `redbot_run_command`.
 
+6. **Optional Economy billing (Redbot Bank usage charging)** — charge users from their official Redbot Economy / Bank balance when talking to Hermes:
+
+   Economy billing is **disabled by default** in every server and in DMs. Enable it per server (or globally for DMs when `[p]bankset toggleglobal` is enabled):
+
+   ```
+   [p]hermes economy toggle
+   [p]hermes economy rates 1 4 0.1      # credits per 1k input, output, cached-read tokens
+   [p]hermes economy minbalance 5        # minimum balance required before calling Hermes
+   [p]hermes economy notify reply        # off | reply (compact receipt) | reaction (🪙)
+   [p]hermes economy view
+   [p]hermes economy usage
+   ```
+
+   - **Exemptions & free commands:** Bot owners are exempt by default (`[p]hermes economy exemptowners on|off`), alongside configurable exempt users (`exemptuser`) and roles (`exemptrole`). Non-LLM control commands (`/status`, `/usage`, `/new`, `/reset`, `/stop`, `/help`, `/model`, etc.) are free by default (`[p]hermes economy freecommands on|off`).
+   - **Metering modes (`[p]hermes economy mode auto|webhook_only|estimate_only`):** By default (`auto`), billing automatically estimates token usage from Relay message lengths (~4 chars/token) unless exact provider token telemetry arrives via Hermes outbound webhooks (`POST /relay/usage`). Run `[p]hermes economy guide` for the `hooks.outbound` snippet to add to Hermes `config.yaml`.
+   - **Red Bank global vs local:** When Red Bank is local (`per-server`), guild admins (`manage_guild` / bot admins) or bot owners can manage server Economy billing; DMs do not have server bank accounts so DM billing only runs when Red Bank is set to global (managed by bot owners only).
+
 ## Commands
 
 | Command | Level | Description |
@@ -145,6 +162,18 @@ See [SPEC.md](SPEC.md) for the full specification.
 | `[p]hermes profile guilddefault <profile\|reset>` | Owner | Set fallback profile for all guilds without an override |
 | `[p]hermes profile guild <profile\|reset> [guild_id]` | Owner | Route current or specified guild to a profile |
 | `[p]hermes profile channel <profile\|reset> [channel]` | Owner | Route a channel or thread (and child threads) to a profile |
+| `[p]hermes economy view \| toggle` | All / Manager | Show Economy billing settings, or enable/disable billing |
+| `[p]hermes economy rates <in> <out> [cache]` | Manager | Set credits per 1k input, output, and cached-read tokens |
+| `[p]hermes economy base \| mincharge \| maxcharge \| minbalance <n>` | Manager | Set flat base fee, charge clamp, and required balance |
+| `[p]hermes economy notify <off\|reply\|reaction>` | Manager | Configure post-turn charge receipt notification style |
+| `[p]hermes economy mode <auto\|webhook_only\|estimate_only>` | Manager | Configure exact webhook vs char-estimate metering |
+| `[p]hermes economy rounding <ceil\|round\|floor>` | Manager | Configure credit rounding mode |
+| `[p]hermes economy exemptowners \| freecommands <on\|off>` | Manager | Toggle bot-owner exemption and free control commands |
+| `[p]hermes economy exemptuser \| unexemptuser <user>` | Manager | Exempt or unexempt a Discord user from billing |
+| `[p]hermes economy exemptrole \| unexemptrole <role>` | Manager | Exempt or unexempt a guild role from billing |
+| `[p]hermes economy usage [member]` | User / Manager | Show billed turns, token totals, spend, and Bank balance |
+| `[p]hermes economy resetstats [member]` | Manager | Reset member or server Economy usage statistics |
+| `[p]hermes economy guide` | Owner | Print Hermes `hooks.outbound` YAML for exact token metering |
 | `[p]hermes toggle` | Admin | Enable/disable Hermes in this guild |
 | `[p]hermes channel add \| remove \| list` | Admin | Manage enabled text channels |
 | `[p]hermes freeresponse add \| remove \| list` | Admin | Channels where Hermes replies without `@mention` |

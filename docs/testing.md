@@ -84,6 +84,9 @@ Then reload the cog in Discord (`[p]reload hermes`) and run through this checkli
 8. Test multi-profile routing (if >1 Hermes profile exists on the host):
    - Configure `[p]hermes profile owner default` and `[p]hermes profile guilddefault sandbox`.
    - Confirm owner DM runs in the `default` session/environment and test guild channel messages run in the `sandbox` profile (`terminal.backend: docker`, without host MCP tools).
+9. Test Economy billing (with Redbot `Economy` loaded and `hooks.outbound` active):
+   - Enable billing in the test server (`[p]hermes economy toggle`) and set `[p]hermes economy exemptowners off` (if testing with an owner account) or test with a non-exempt user.
+   - Verify a user below `minbalance` is rejected cleanly before auto-thread creation, then deposit credits and confirm a turn deducts usage credits accurately and updates `[p]hermes economy usage`.
 
 **If it fails**
 - No response: check `[p]hermes view`, `[p]hermes relay status`, and `curl http://127.0.0.1:<port>/health`.
