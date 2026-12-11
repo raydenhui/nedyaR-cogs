@@ -13,6 +13,7 @@ venv/
 env/
 
 # Testing
+.cache/
 .pytest_cache/
 .coverage
 htmlcov/

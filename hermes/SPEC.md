@@ -1,218 +1,192 @@
-# Hermes Cog Specification
+# Hermes Red-DiscordBot Cog Specification
 
-Version 1.1.0 — for Red-DiscordBot 3.5+ (Python 3.11)
+Version: 2.0.0
 
 ## 1. Overview
 
-`hermes` is a Red-DiscordBot cog that bridges a Discord text channel to a [Hermes agent](https://hermes-agent.nousresearch.com/) gateway's API server. Members chat in the assigned channel; the cog forwards their messages to the gateway's OpenAI-compatible `/v1/responses` endpoint and posts the agent's reply back to Discord.
-
-Conversation state is owned by the gateway: the cog only stores a conversation name per guild and relies on the gateway's named-conversations feature for continuity.
-
-### Goals
-
-1. **Simple setup** — one URL and one key globally, one channel and one toggle per guild.
-2. **No client-side conversation state** — a single conversation identifier per guild; all history lives server-side.
-3. **Predictable trigger behavior** — explicit modes (`all` / `mention`), no surprises.
-4. **Graceful failure** — every error path produces a readable message in Discord.
-5. **Testable** — pure helper functions for payload parsing and trigger logic, unit-tested without a live bot or gateway.
+The `hermes` cog embeds a native Hermes Agent Relay connector (`gateway/relay/` protocol v1) inside a Red-DiscordBot v3.5+ instance. Instead of running a second standalone Discord bot token for Hermes, Redbot hosts an authenticated local WebSocket and HTTP server (`RelayServer`) that Hermes Gateway dials into, exposing the Red bot as Hermes's native `Platform.DISCORD` adapter.
 
 ### Non-goals
 
-- Multi-channel or multi-agent support per guild.
-- Persisting message content or conversation transcripts locally.
-- Streaming responses, tool-call surfacing, or attachments/images.
-- Per-user DM conversations were added in 1.1.0; guild conversations remain shared per guild.
+- Legacy OpenAI `/v1/responses` HTTP client polling (removed in v2.0.0).
+- Voice channel (VC) audio streaming.
+- Adding third-party pip dependencies to `hermes/info.json` (`"requirements": []`; uses Redbot's built-in `aiohttp`, `discord.py`, and Python 3.11 standard library).
 
-## 2. Requirements
+## 2. Architecture
 
-### Functional
+`hermes/` separates pure logic from Redbot and Discord API wiring using Red's `CompositeMetaClass` (`CogMeta + ABCMeta`):
 
-| ID | Requirement |
-| --- | --- |
-| FR-1 | The bot owner can configure a global API server URL and bearer key. |
-| FR-2 | The owner can test the connection; the cog calls `GET /health` and reports the result. |
-| FR-3 | A guild admin can assign exactly one text channel per guild to the agent. |
-| FR-4 | A guild admin can enable or disable the agent per guild (disabled by default). |
-| FR-5 | The agent can be triggered in one of two modes: `all` (every message) or `mention` (mentions/replies only). Default: `all`. |
-| FR-6 | Messages are sent to `POST /v1/responses` with `model`, `input`, `conversation`, and `store: true`. |
-| FR-7 | The reply is the concatenation of all `output_text`/`text` content parts of `message`-type output items (or the `output_text` shortcut field). |
-| FR-8 | Replies are paginated at Discord's message limit before posting. |
-| FR-9 | A guild admin can reset the conversation, producing a new conversation name. |
-| FR-10 | Reassigning the channel resets the conversation. |
-| FR-11 | The bot never responds to bots, DMs (unless the user opted in), messages in other channels, or command invocations. |
-| FR-12 | In `mention` mode, the bot responds only to messages that mention the bot or reply to the bot's own messages. |
-| FR-13 | Bot mentions (`<@id>`, `<@!id>`) are stripped from message text before it is sent to the gateway. |
-| FR-14 | Requests within a channel are serialized (one in-flight request per channel); a typing indicator shows during processing. |
-| FR-15 | A user can opt in to a personal agent conversation in their DMs with `[p]hermesdm toggle` (disabled by default). |
-| FR-16 | Each user gets a private conversation named `discord-dm-{user_id}-{12 hex}`; the user can reset it with `[p]hermesdm reset`. |
-| FR-17 | DM and guild conversations are fully independent, with separate per-user and per-guild settings. |
+- `hermes/__init__.py` — Async `setup(bot)` entrypoint (lazy-imports `.hermes.Hermes`) and `end_user_data_statement`.
+- `hermes/abc.py` — `CompositeMetaClass` and `MixinMeta` typing contract.
+- `hermes/auth.py` — HMAC-SHA256 bearer token signer and verifier matching Hermes `gateway/relay/auth.py`.
+- `hermes/protocol.py` — Relay v1 `CapabilityDescriptor`, NDJSON frame encode/parse helpers, `hp1:<prompt_id>:<option_id>` button token codec, attachment kind classifier, typed `/cmd` parser, and Discord 2000-character fence-safe splitter.
+- `hermes/media_store.py` — Bounded in-memory media buffer (`MediaStore`) and `/relay/media/{id}` path helper.
+- `hermes/policy.py` — Pure dataclasses (`GuildPolicy`, `DMPolicy`) and pure message admission, mention stripping, auto-threading, and backfill decision logic.
+- `hermes/relay_server.py` — Embedded `aiohttp.web` server implementing `/relay`, `/relay/media`, `/relay/media/{id}`, `/relay/policy`, and `/health`.
+- `hermes/discord_bridge.py` — Translates Discord messages, button/slash interactions, attachments, and history backfill to Relay events and executes Relay outbound ops on Discord channels and threads.
+- `hermes/listener.py` — Discord `on_message` and `on_interaction` listeners driving policy evaluation, eager auto-threading, backfill, and Relay dispatch.
+- `hermes/hermes.py` — Core `Hermes` cog class, Red `Config` schema, policy cache, and Relay lifecycle (`cog_load`, `cog_unload`, `start_relay`, `stop_relay`, `restart_relay`).
+- `hermes/commands/` — Owner Relay & DM configuration (`relay_cmds.py`), admin guild & user DM commands (`guild_cmds.py`), and the `/hermes` `app_commands.Group` (`slash_cmds.py`).
 
-### Non-functional
+## 3. Relay Wire Contract & Server
 
-| ID | Requirement |
-| --- | --- |
-| NFR-1 | HTTP timeout of 300 seconds per request. |
-| NFR-2 | One shared aiohttp session per client, created lazily, closed on unload and on settings change. |
-| NFR-3 | Pure functions (`extract_text`, `build_payload`, `should_respond`, `clean_bot_mentions`) are unit-testable without Discord or network access. |
-| NFR-4 | No message content is persisted by the cog; only guild settings and a conversation identifier are stored in Red's Config. |
+`RelayServer` binds `relay_host:relay_port` (defaults `127.0.0.1:42356`) with `client_max_size >= 26 * 1024 * 1024` (26 MiB) so `aiohttp` accepts uploads up to the `MediaStore` cap.
 
-## 3. Configuration schema
+### Endpoints
+
+- `GET /health` — Unauthenticated JSON status (`connected`, `gateway_id`, `queued_events`, `media_items`, `contract_version`).
+- `GET /relay` — Authenticated WebSocket upgrade receiving `outbound` and `ping` frames and sending `hello`, `inbound`, `prompt_response`, `outbound_ack`, `outbound_error`, `pong`, and `shutting_down` newline-delimited JSON frames.
+- `POST /relay/media` — Authenticated HTTP upload storing bytes in `MediaStore` and returning local `url` (`/relay/media/{id}`), `media_id`, and byte size.
+- `GET /relay/media/{id}` — Authenticated HTTP download for stored media items.
+- `POST /relay/policy` — Authenticated HTTP endpoint where Hermes posts gateway-side policy declarations (`requireAddress`, `freeResponseScopes`, etc.).
+
+### Authentication & `4401` Close Semantics
+
+Bearer tokens follow `base64url(payload_json:exp_unix:hmac_sha256_hex)` where `payload_json` binds `gateway_id`.
+
+- Base64url padding is computed from `len(token_b64)`, never the full `Authorization` header length.
+- On WebSocket upgrade auth failure, `RelayServer` calls `await ws.prepare(request)` before `await ws.close(code=4401, message=...)`.
+- Close message is `b"expired"` when the HMAC signature is valid and `exp < now`, and `b"unauthorized"` otherwise.
+
+### Framing & Concurrency Invariants
+
+- Every WebSocket frame sent or parsed is a single-line JSON object ending with `\n`.
+- `RelayServer` dispatches each `outbound` frame in `asyncio.create_task` and serializes `ws.send_str` with an `asyncio.Lock`. Discord REST calls never block the WebSocket read loop.
+- Inbound events and responses generated while the gateway WebSocket is temporarily disconnected or reconnecting are bounded-queued and replayed after reconnect handshake.
+
+### CapabilityDescriptor (`CONTRACT_VERSION = 1`)
+
+The `hello` frame advertises `platform: "discord"` and supported `outbound` operations:
+`send`, `edit`, `delete`, `typing`, `react`, `prompt`, `send_media`, `thread_create`, `thread_rename`, `get_chat_info`, and `follow_up`.
+
+### MediaStore Limits
+
+- Max single item size: `25 MiB`
+- Total buffer cap: `100 MiB` (FIFO eviction when exceeded)
+- Item TTL: `3600` seconds (1 hour)
+
+### Prompt Buttons & Errors
+
+- Interactive clarify and command-approval buttons use custom ID `hp1:<prompt_id>:<option_id>`.
+- Outbound `edit` requests longer than 2000 characters fail with error `"Message exceeds Discord 2000-character limit"`. Ordinary Discord errors never include the substring `"egress declined:"`, which Hermes classifies as a connector authorization refusal.
+
+## 4. Discord Behavior
+
+### Eager Auto-Threading
+
+When an accepted guild channel message qualifies for auto-threading (`auto_thread=True`, or `free_response_auto_thread=True` in a free-response channel, and the channel is not in `no_thread_channels`), the listener creates the Discord thread before emitting the `inbound` frame. This matches Hermes's native Discord adapter so the opening prompt, follow-up turns, slash commands, `/branch`, and thread renames share the same `agent:main:discord:thread:<thread_id>:<thread_id>` session key.
+
+### Message Splitting, History Backfill, Reactions & Replies
+
+- Outbound messages over 2000 characters split on paragraph/line/word boundaries while closing and re-opening open Markdown code fences (`split_discord_message`).
+- When a new thread or channel turn starts and `history_backfill=True`, up to `history_backfill_limit` recent channel/thread messages (default `20`) are included as context.
+- `reply_to_mode` controls Discord reply threading (`off`, `first`, `all`; default `first`).
+- `reactions` controls tool/status reaction feedback on user messages (`True` by default).
+- Bot messages are ignored when `allow_bots="none"` (default), allowed in mention-gated channels with `"mentions"`, or allowed everywhere enabled with `"all"`.
+
+### Access Control (Fail-Closed)
+
+- Bot owners (`bot.is_owner`) are always authorized in guilds, DMs, and `/hermes` slash interactions.
+- In guilds, `allow_all_users` defaults to `False`. Non-owners must appear in `allowed_users` or hold a role in `allowed_roles` unless `allow_all_users=True`.
+- In DMs, global `dm_policy` defaults to `"allowlist"`:
+  - `"allowlist"` — owners plus users in `dm_allowed_users` or sharing a role in `dm_allowed_roles`.
+  - `"optin"` — any user who has opted in with `[p]hermesdm toggle`.
+  - `"all"` — all non-bot DM users.
+  - `"disabled"` — rejects all non-owner DMs.
+- Guild messages ignore Redbot command invocations (`bot.valid_group`/`get_context`) and respect `ignored_channels`. Hermes typed commands (`/new`, `/stop`, `/model`, `/status`, `/approve`, etc.) typed as plain messages in authorized channels/DMs are parsed and forwarded to Hermes.
+
+### Slash Command Coexistence
+
+The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`<= 25` Discord group cap) so it never collides with Redbot built-in commands (`/stop`, `/queue`, Audio commands) or overwrites Redbot's global command tree:
+
+`new`, `reset`, `model`, `reasoning`, `personality`, `status`, `stop`, `steer`, `queue`, `retry`, `undo`, `compress`, `title`, `resume`, `usage`, `btw`, `bg`, `branch`, `thread`, `sethome`, `approve`, `deny`, `help`, `cmd`.
+
+## 5. Configuration Schema (`Config` ID `8941276531`)
 
 ### Global
 
-| Key | Type | Default | Description |
-| --- | --- | --- | --- |
-| `url` | `str \| null` | `null` | API server base URL, stored without trailing slash |
-| `key` | `str \| null` | `null` | Bearer token sent as `Authorization` header |
+- `relay_host`: `"127.0.0.1"` (set `"0.0.0.0"` when Redbot is inside Docker and Hermes runs on the host)
+- `relay_port`: `42356`
+- `relay_gateway_id`: `"gw-redbot"`
+- `relay_secret`: `None` (generated HMAC secret string once initialized)
+- `relay_autostart`: `True`
+- `dm_policy`: `"allowlist"` (`allowlist` | `optin` | `all` | `disabled`)
+- `dm_allowed_users`: `[]`
+- `dm_allowed_roles`: `[]`
 
-### Per-guild
+### Guild
 
-| Key | Type | Default | Description |
-| --- | --- | --- | --- |
-| `channel` | `int \| null` | `null` | Assigned text channel ID |
-| `enabled` | `bool` | `false` | Whether the agent responds |
-| `mode` | `str` | `"all"` | Trigger mode: `all` or `mention` |
-| `conversation` | `str \| null` | `null` | Current conversation name |
+- `enabled`: `False`
+- `require_mention`: `True`
+- `thread_require_mention`: `False`
+- `ignore_other_mentions`: `True`
+- `allowed_channels`: `[]`
+- `free_response_channels`: `[]`
+- `ignored_channels`: `[]`
+- `auto_thread`: `True`
+- `free_response_auto_thread`: `False`
+- `no_thread_channels`: `[]`
+- `history_backfill`: `True`
+- `history_backfill_limit`: `20`
+- `reactions`: `True`
+- `reply_to_mode`: `"first"` (`off` | `first` | `all`)
+- `allow_bots`: `"none"` (`none` | `mentions` | `all`)
+- `allow_all_users`: `False`
+- `allowed_users`: `[]`
+- `allowed_roles`: `[]`
+- `allow_mention_everyone`: `False`
+- `allow_mention_roles`: `False`
+- `allow_mention_users`: `True`
+- `allow_mention_replied_user`: `True`
 
-### Per-user
+### User
 
-| Key | Type | Default | Description |
-| --- | --- | --- | --- |
-| `enabled` | `bool` | `false` | Whether the agent responds in the user's DMs |
-| `conversation` | `str \| null` | `null` | Current DM conversation name |
+- `dm_enabled`: `False`
 
-Config identifier: `8941276531`.
+## 6. Commands
 
-## 4. Commands
+### Owner (`[p]hermes relay` & `[p]hermes dm`)
 
-### Owner commands — `[p]hermes api` (requires `is_owner`)
+- `[p]hermes relay host <ip>`
+- `[p]hermes relay port <port>`
+- `[p]hermes relay gatewayid <id>`
+- `[p]hermes relay secret [secret]` (generates 64-hex secret when omitted; deletes public secret command message if sent in a guild and DMs the `.env` snippet)
+- `[p]hermes relay autostart <on|off>`
+- `[p]hermes relay start | stop | restart`
+- `[p]hermes relay status | env`
+- `[p]hermes dm policy <allowlist|optin|all|disabled>`
+- `[p]hermes dm allowuser | denyuser <user>`
+- `[p]hermes dm allowrole | denyrole <role>`
+- `[p]hermes dm view`
 
-| Command | Effect |
-| --- | --- |
-| `hermes api url <url>` | Sets `url`, strips trailing slashes, resets the cached client |
-| `hermes api key <key>` | Sets `key`, resets the cached client, deletes the invoking message |
-| `hermes api test` | Calls `/health`; prints the JSON body on success or the error otherwise |
+### Guild Admin (`[p]hermes`)
 
-### Admin commands — `[p]hermes` (requires `admin_or_permissions(manage_channels=True)`, guild-only)
+- `[p]hermes toggle`
+- `[p]hermes channel add|remove|list [#channel]`
+- `[p]hermes freeresponse add|remove|list [#channel]` (alias `[p]hermes free`)
+- `[p]hermes ignore add|remove|list [#channel]`
+- `[p]hermes nothread add|remove|list [#channel]`
+- `[p]hermes setting mention <bool>`
+- `[p]hermes setting threadmention <bool>`
+- `[p]hermes setting autothread <bool>`
+- `[p]hermes setting freeautothread <bool>`
+- `[p]hermes setting backfill <bool>`
+- `[p]hermes setting backfilllimit <int>`
+- `[p]hermes setting reactions <bool>`
+- `[p]hermes setting ignoreothermentions <bool>`
+- `[p]hermes setting replymode <off|first|all>`
+- `[p]hermes setting allowbots <none|mentions|all>`
+- `[p]hermes allow user <member>` / `role <role>` / `all <bool>`
+- `[p]hermes deny user <member>` / `role <role>`
+- `[p]hermes view`
 
-| Command | Effect |
-| --- | --- |
-| `hermes channel [#channel]` | Assigns the channel and resets the conversation; no argument unassigns |
-| `hermes toggle` | Flips `enabled`; warns if enabled with no channel assigned |
-| `hermes mode [all\|mention]` | Sets or shows the trigger mode; rejects other values |
-| `hermes reset` | Generates a new conversation name |
-| `hermes view` | Embed showing channel, enabled, mode, API URL, key-set status |
+### User DM (`[p]hermesdm`)
 
-### User commands — `[p]hermesdm` (any user, works in DMs and guilds)
+- `[p]hermesdm toggle`
+- `[p]hermesdm view`
 
-| Command | Effect |
-| --- | --- |
-| `hermesdm toggle` | Flips the user's DM `enabled` flag (default off) |
-| `hermesdm reset` | Generates a new personal conversation name |
-| `hermesdm view` | Embed showing the user's DM settings |
+## 7. Security & Privacy
 
-`[p]hermes` is a guild-only group; its guild-settings subcommands are admin-only. `[p]hermes api` (owner-only) works anywhere. `[p]hermesdm` is open to all users so they can opt in to DM conversations.
-
-## 5. Message flow
-
-```mermaid
-sequenceDiagram
-    participant U as User
-    participant D as Discord
-    participant C as Hermes cog
-    participant G as Hermes gateway
-
-    U->>D: message in assigned channel
-    D->>C: on_message
-    C->>C: filter (bot? DM? channel? enabled? command? mode?)
-    C->>C: strip bot mentions
-    C->>C: typing + per-channel lock
-    C->>G: POST /v1/responses {model, input, conversation, store:true}
-    G-->>C: response JSON
-    C->>C: extract_text, pagify
-    C->>D: reply pages
-    D-->>U: agent reply
-```
-
-### Trigger rules (in order)
-
-Guild messages:
-
-1. Ignore if `message.author.bot`.
-2. Route DMs to the DM flow; ignore guild messages with no channel assigned or channel mismatch.
-3. Ignore if guild disabled.
-4. Ignore if the message parses as a valid command (`ctx.valid`).
-5. In `mention` mode, ignore unless the bot is mentioned or the message is a reply to the bot.
-6. Ignore if, after stripping bot mentions, the content is empty.
-
-Direct messages:
-
-1. Ignore if `message.author.bot` or the message is not a DM.
-2. Ignore if the user has not enabled DM conversations.
-3. Ignore if the message parses as a valid command (`ctx.valid`).
-4. Ignore if, after stripping bot mentions, the content is empty.
-
-### Conversation naming
-
-```
-discord-{guild_id}-{12 hex chars}          # guild conversations
-discord-dm-{user_id}-{12 hex chars}        # per-user DM conversations
-```
-
-Generated with `uuid4().hex[:12]`; a fresh name is created on first message if none exists, on `[p]hermes reset` / `[p]hermesdm reset`, and on channel reassignment. Guild and DM conversations are fully independent.
-
-## 6. Module layout
-
-```
-hermes/
-├── __init__.py            # setup(), end-user data statement
-├── abc.py                 # CompositeMetaClass, MixinMeta (type hinting)
-├── api.py                 # HermesClient, extract_text, build_payload, errors
-├── hermes.py              # Hermes cog (composes mixins, config, get_reply/get_dm_reply)
-├── listener.py            # HermesListener, should_respond, should_respond_dm, clean_bot_mentions
-├── commands/
-│   ├── __init__.py        # HermesCommands composite
-│   ├── api_cmds.py        # owner-only [p]hermes api subgroup commands
-│   └── guild_cmds.py      # admin [p]hermes group + user [p]hermesdm group
-├── tests/                 # pytest suite (54 tests)
-│   ├── test_api_utils.py
-│   ├── test_api_client.py
-│   ├── test_conversation.py
-│   ├── test_dm_logic.py
-│   └── test_trigger_logic.py
-└── info.json              # repo metadata + end_user_data_statement
-```
-
-The cog follows the mixin composition pattern (`CompositeMetaClass = CogMeta + ABCMeta`): command groups, the listener, and the core cog each live in their own module and are combined into the final `Hermes` class.
-
-## 7. Error handling
-
-| Condition | Channel response |
-| --- | --- |
-| URL/key not set | "The Hermes API server is not configured yet..." with the setup commands |
-| HTTP >= 400 from gateway | `Hermes API error: HTTP <status>[: <detail>]` |
-| Request timeout (300s) | "The Hermes agent took too long to respond." |
-| Connection failure | "Could not reach the Hermes API server: <error>" |
-| Empty/blank reply | "*(The Hermes agent returned an empty response.)*" |
-
-`HermesAPIError` messages include the `detail` or `message` field from the gateway's JSON error body when present.
-
-## 8. Testing
-
-Run with Red-DiscordBot installed (Python 3.11):
-
-```
-py -3.11 -m pytest hermes/tests
-```
-
-Coverage by module:
-
-- `test_api_utils.py` — `extract_text` (official output format, shortcuts, malformed items) and `build_payload`.
-- `test_api_client.py` — request method/URL/auth headers, error status handling (fake sessions).
-- `test_conversation.py` — conversation name format, URL trailing-slash handling, error formatting.
-- `test_dm_logic.py` — `should_respond_dm` matrix (bots, guild messages, enabled flag) and DM conversation naming.
-- `test_trigger_logic.py` — `should_respond` matrix (bots, DMs, channels, modes, replies) and `clean_bot_mentions`.
-
-## 9. End-user data statement
-
-This cog stores per-guild settings (assigned channel, trigger mode, and a server-side conversation identifier) and per-user DM settings (an enabled flag and a server-side conversation identifier). No message content is persisted by the cog; messages are forwarded to the configured Hermes API server. Use the cog's commands to delete guild settings.
+- Secrets (`relay_secret`, bearer tokens, `.env` snippets) are never logged or echoed into public guild channels. Running `[p]hermes relay secret <value>` in a guild deletes the invoking message when permissions allow and sends instructions by DM.
+- Allowed mentions on outgoing Discord messages default to restricting `@everyone` and role pings (`allow_mention_everyone=False`, `allow_mention_roles=False`).
+- Messages and media stay in memory and are relayed only to the authenticated gateway.

@@ -1,0 +1,216 @@
+"""Integration tests for RelayServer over real localhost WebSocket and HTTP."""
+
+import asyncio
+from contextlib import asynccontextmanager
+
+import aiohttp
+import pytest
+
+from hermes.auth import make_upgrade_token
+from hermes.media_store import MediaStore
+from hermes.protocol import encode_frame, parse_ndjson_chunk
+from hermes.relay_server import RelayServer
+
+
+@asynccontextmanager
+async def _running_relay():
+    received_actions: list[dict] = []
+
+    async def on_outbound(action: dict) -> dict:
+        received_actions.append(action)
+        op = action.get("op")
+        if op == "send":
+            await asyncio.sleep(0.01)
+            return {"success": True, "message_id": f"m-{len(received_actions)}"}
+        if op == "get_chat_info":
+            return {"success": True, "chat_info": {"name": "general", "type": "group"}}
+        return {"success": True}
+
+    secret = "test-relay-secret-1234567890"
+    server = RelayServer(
+        host="127.0.0.1",
+        port=0,
+        gateway_id="gw-test",
+        secret=secret,
+        bot_id="999",
+        media_store=MediaStore(max_bytes=1024),
+        on_outbound=on_outbound,
+    )
+    await server.start()
+    base_url = f"http://127.0.0.1:{server.bound_port}"
+    try:
+        yield server, base_url, secret, received_actions
+    finally:
+        await server.stop()
+
+
+class TestRelayServerAuth:
+    @pytest.mark.asyncio
+    async def test_ws_rejects_bad_and_expired_tokens_with_4401(self):
+        async with _running_relay() as (server, base_url, secret, _):
+            async with aiohttp.ClientSession() as session:
+                # Missing auth -> 4401 unauthorized
+                ws = await session.ws_connect(f"{base_url}/relay")
+                msg = await ws.receive()
+                assert msg.type == aiohttp.WSMsgType.CLOSE
+                assert msg.data == 4401
+                assert msg.extra == "unauthorized"
+
+                # Expired token with valid HMAC -> 4401 expired
+                expired = make_upgrade_token("gw-test", secret, ttl_seconds=10, now=100)
+                ws2 = await session.ws_connect(
+                    f"{base_url}/relay",
+                    headers={"Authorization": f"Bearer {expired}"},
+                )
+                msg2 = await ws2.receive()
+                assert msg2.type == aiohttp.WSMsgType.CLOSE
+                assert msg2.data == 4401
+                assert msg2.extra == "expired"
+
+    @pytest.mark.asyncio
+    async def test_http_routes_require_valid_bearer(self):
+        async with _running_relay() as (_server, base_url, _secret, _):
+            async with aiohttp.ClientSession() as session:
+                r1 = await session.post(f"{base_url}/relay/policy", json={"platform": "discord"})
+                assert r1.status == 401
+                r2 = await session.post(f"{base_url}/relay/media", data=b"abc")
+                assert r2.status == 401
+                r3 = await session.get(f"{base_url}/relay/media/missing123")
+                assert r3.status == 401
+                r4 = await session.get(f"{base_url}/health")
+                assert r4.status == 200
+                health = await r4.json()
+                assert health["ok"] is True
+                assert health["connected"] is False
+
+
+class TestRelayServerWireFlow:
+    @pytest.mark.asyncio
+    async def test_handshake_outbound_interrupt_and_inbound(self):
+        async with _running_relay() as (server, base_url, secret, actions):
+            token = make_upgrade_token("gw-test", secret, ttl_seconds=300)
+            async with aiohttp.ClientSession() as session:
+                async with session.ws_connect(
+                    f"{base_url}/relay",
+                    headers={"Authorization": f"Bearer {token}"},
+                ) as ws:
+                    await ws.send_str(
+                        encode_frame(
+                            {
+                                "type": "hello",
+                                "platform": "discord",
+                                "botId": "999",
+                                "command_manifest": [{"name": "status", "description": "Status"}],
+                            }
+                        )
+                    )
+                    raw = await ws.receive_str()
+                    frames, _ = parse_ndjson_chunk("", raw)
+                    assert len(frames) == 1
+                    assert frames[0]["type"] == "descriptor"
+                    assert frames[0]["descriptor"]["platform"] == "discord"
+                    assert server.is_connected is True
+                    assert len(server.command_manifest) == 1
+
+                    # Push inbound event from Redbot to Hermes
+                    status = await server.push_inbound({"text": "hi", "source": {"chat_id": "100"}})
+                    assert status == "delivered"
+                    inbound_frames, _ = parse_ndjson_chunk("", await ws.receive_str())
+                    assert inbound_frames[0]["type"] == "inbound"
+                    assert inbound_frames[0]["event"]["text"] == "hi"
+
+                    # Send concurrent outbound requests and verify both resolve
+                    await ws.send_str(
+                        encode_frame(
+                            {"type": "outbound", "requestId": "r1", "action": {"op": "send", "chat_id": "100", "content": "one"}}
+                        )
+                        + encode_frame({"type": "outbound", "requestId": "r2", "action": {"op": "get_chat_info", "chat_id": "100"}})
+                    )
+                    results = {}
+                    for _ in range(2):
+                        parsed, _ = parse_ndjson_chunk("", await ws.receive_str())
+                        for f in parsed:
+                            if f.get("type") == "outbound_result":
+                                results[f["requestId"]] = f["result"]
+                    assert results["r1"]["success"] is True
+                    assert results["r2"]["chat_info"]["name"] == "general"
+                    assert len(actions) == 2
+
+                    # Interrupt echo
+                    await ws.send_str(
+                        encode_frame({"type": "interrupt", "session_key": "agent:main:discord:group:100:55"})
+                    )
+                    intr, _ = parse_ndjson_chunk("", await ws.receive_str())
+                    assert intr[0] == {
+                        "type": "interrupt_inbound",
+                        "session_key": "agent:main:discord:group:100:55",
+                        "chat_id": "100",
+                    }
+
+    @pytest.mark.asyncio
+    async def test_going_idle_buffers_and_replays_on_reconnect(self):
+        async with _running_relay() as (server, base_url, secret, _):
+            token = make_upgrade_token("gw-test", secret, ttl_seconds=300)
+            async with aiohttp.ClientSession() as session:
+                async with session.ws_connect(
+                    f"{base_url}/relay",
+                    headers={"Authorization": f"Bearer {token}"},
+                ) as ws1:
+                    await ws1.send_str(encode_frame({"type": "hello", "platform": "discord", "botId": "999"}))
+                    await ws1.receive_str()
+                    await ws1.send_str(encode_frame({"type": "going_idle"}))
+                    ack, _ = parse_ndjson_chunk("", await ws1.receive_str())
+                    assert ack[0]["type"] == "going_idle_ack"
+
+                assert await server.push_inbound({"text": "missed while idle"}) == "buffered"
+                assert server.buffered_count == 1
+
+                async with session.ws_connect(
+                    f"{base_url}/relay",
+                    headers={"Authorization": f"Bearer {token}"},
+                ) as ws2:
+                    await ws2.send_str(encode_frame({"type": "hello", "platform": "discord", "botId": "999"}))
+                    desc_frames, _ = parse_ndjson_chunk("", await ws2.receive_str())
+                    assert desc_frames[0]["type"] == "descriptor"
+                    replay_frames, _ = parse_ndjson_chunk("", await ws2.receive_str())
+                    assert replay_frames[0]["type"] == "inbound"
+                    assert replay_frames[0]["event"]["text"] == "missed while idle"
+                    buf_id = replay_frames[0]["bufferId"]
+                    await ws2.send_str(encode_frame({"type": "inbound_ack", "bufferId": buf_id}))
+                    await asyncio.sleep(0.05)
+                    assert server.buffered_count == 0
+
+    @pytest.mark.asyncio
+    async def test_media_upload_download_and_policy(self):
+        async with _running_relay() as (server, base_url, secret, _):
+            token = make_upgrade_token("gw-test", secret, ttl_seconds=300)
+            headers = {"Authorization": f"Bearer {token}"}
+            async with aiohttp.ClientSession() as session:
+                up = await session.post(
+                    f"{base_url}/relay/media",
+                    headers={**headers, "Content-Type": "image/png", "X-Media-Filename": "pic.png"},
+                    data=b"PNGDATA",
+                )
+                assert up.status == 201
+                body = await up.json()
+                assert body["size"] == 7
+
+                dl = await session.get(f"{base_url}/relay/media/{body['id']}", headers=headers)
+                assert dl.status == 200
+                assert await dl.read() == b"PNGDATA"
+                assert "pic.png" in dl.headers.get("Content-Disposition", "")
+
+                too_big = await session.post(
+                    f"{base_url}/relay/media",
+                    headers={**headers, "Content-Type": "application/octet-stream"},
+                    data=b"x" * 2048,
+                )
+                assert too_big.status == 413
+
+                pol = await session.post(
+                    f"{base_url}/relay/policy",
+                    headers=headers,
+                    json={"platform": "discord", "requireAddress": True},
+                )
+                assert pol.status == 200
+                assert server.last_policy == {"platform": "discord", "requireAddress": True}

@@ -1,150 +1,224 @@
-import asyncio
-import logging
+"""Discord message and component interaction listeners for Hermes Relay."""
 
-import aiohttp
+from __future__ import annotations
+
+import logging
+from collections import OrderedDict
+from typing import Any
+
 import discord
 from redbot.core import commands
-from redbot.core.utils.chat_formatting import pagify
 
-from .api import HermesAPIError, HermesNotConfigured
+from .discord_bridge import derive_thread_name
+from .policy import evaluate_dm_message, evaluate_guild_message
+from .protocol import decode_prompt_token, parse_typed_command
 
-log = logging.getLogger("red.nedyar.hermes")
+log = logging.getLogger("red.nedyar.hermes.listener")
 
-
-def clean_bot_mentions(content: str, bot_id) -> str:
-    """Strip the bot's own mentions (both plain and nickname forms) from message content"""
-    for mention in (f"<@{bot_id}>", f"<@!{bot_id}>"):
-        content = content.replace(mention, "")
-    return content.strip()
-
-
-def should_respond(message: discord.Message, bot, channel_id: int, enabled: bool, mode: str) -> bool:
-    """Decide whether the bot should respond to a message.
-
-    Rules:
-    - never respond to bots or outside guilds
-    - only respond in the assigned channel while enabled
-    - never respond to command invocations
-    - in `mention` mode, only respond to mentions of the bot or replies to the bot
-    """
-    if message.author.bot or not message.guild:
-        return False
-    if not channel_id or message.channel.id != channel_id:
-        return False
-    if not enabled:
-        return False
-    if mode == "mention":
-        mentioned = any(u.id == bot.user.id for u in message.mentions)
-        is_reply_to_bot = False
-        if message.reference and message.reference.type is discord.MessageType.reply:
-            resolved = message.reference.resolved
-            if resolved is not None and getattr(resolved.author, "id", None) == bot.user.id:
-                is_reply_to_bot = True
-        if not (mentioned or is_reply_to_bot):
-            return False
-    return True
-
-
-def should_respond_dm(message: discord.Message, enabled: bool) -> bool:
-    """Decide whether the bot should respond to a direct message.
-
-    Rules:
-    - never respond to bots or to non-DM messages
-    - only respond while the user has DMs enabled
-    """
-    if message.author.bot or message.guild is not None:
-        return False
-    return enabled
+_MAX_SEEN_MESSAGES = 1024
 
 
 class HermesListener:
-    """on_message listener for the Hermes cog"""
+    """Listens for Discord messages and button presses and forwards them to Hermes Relay."""
+
+    def _remember_seen_message(self, message_id: int) -> bool:
+        """Return True if ``message_id`` was already seen; otherwise record it."""
+        seen: OrderedDict[int, None] = getattr(self, "_seen_message_ids", None)
+        if seen is None:
+            seen = OrderedDict()
+            self._seen_message_ids = seen
+        if message_id in seen:
+            return True
+        seen[message_id] = None
+        while len(seen) > _MAX_SEEN_MESSAGES:
+            seen.popitem(last=False)
+        return False
 
     @commands.Cog.listener()
-    async def on_message(self, message: discord.Message):
-        if message.author.bot:
+    async def on_message(self, message: discord.Message) -> None:
+        if not getattr(self.bot, "user", None):
             return
+        if message.author.id == self.bot.user.id:
+            return
+        if getattr(message, "type", None) is discord.MessageType.thread_created:
+            return
+        if self._remember_seen_message(message.id):
+            return
+
+        ctx = await self.bot.get_context(message)
+        if ctx.valid:
+            return
+
         if message.guild is None:
             await self._handle_dm(message)
         else:
             await self._handle_guild_message(message)
 
-    async def _handle_guild_message(self, message: discord.Message):
-        guild_conf = self.config.guild(message.guild)
-        channel_id = await guild_conf.channel()
-        if not channel_id or message.channel.id != channel_id:
-            return
-        if not await guild_conf.enabled():
+    async def _handle_dm(self, message: discord.Message) -> None:
+        dm_policy = await self.get_dm_policy()
+        is_owner = await self.bot.is_owner(message.author)
+        opted_in = bool(await self.config.user(message.author).dm_enabled())
+        mutual_roles = self.get_mutual_role_ids(message.author) if dm_policy.allowed_roles else ()
+
+        decision = evaluate_dm_message(
+            author_id=message.author.id,
+            author_is_bot=bool(message.author.bot),
+            mutual_role_ids=mutual_roles,
+            is_owner=is_owner,
+            user_opted_in=opted_in,
+            bot_id=self.bot.user.id,
+            content=message.content or "",
+            has_attachments=bool(message.attachments),
+            policy=dm_policy,
+        )
+        if not decision.admit:
             return
 
-        ctx = await self.bot.get_context(message)
-        if ctx.valid:
+        if not self.relay_server.is_connected and not self.relay_server.buffered_only:
+            log.debug("Dropping DM inbound: Relay gateway is disconnected")
             return
 
-        mode = await guild_conf.mode()
-        if not should_respond(message, self.bot, channel_id, True, mode):
+        event = self.bridge.build_message_event(
+            message,
+            cleaned_text=decision.cleaned_text,
+            is_command=decision.is_command,
+        )
+        await self.relay_server.push_inbound(event)
+
+    async def _handle_guild_message(self, message: discord.Message) -> None:
+        policy = await self.refresh_guild_policy(message.guild.id)
+        if not policy.enabled:
             return
 
-        content = clean_bot_mentions(message.content, self.bot.user.id)
-        if not content:
+        channel = message.channel
+        parent_id = getattr(channel, "parent_id", None)
+        is_thread = isinstance(channel, discord.Thread) or parent_id is not None
+
+        reference = getattr(message, "reference", None)
+        is_reply_message = getattr(message, "type", None) is discord.MessageType.reply
+        is_reply_to_bot = False
+        if reference and reference.type is discord.MessageType.reply:
+            resolved = reference.resolved
+            if resolved is not None and getattr(resolved.author, "id", None) == self.bot.user.id:
+                is_reply_to_bot = True
+
+        role_ids = [r.id for r in getattr(message.author, "roles", ()) or ()]
+        is_owner = await self.bot.is_owner(message.author)
+        mention_user_ids = [u.id for u in getattr(message, "mentions", ()) or ()]
+        mention_role_ids = [r.id for r in getattr(message, "role_mentions", ()) or ()]
+
+        decision = evaluate_guild_message(
+            author_id=message.author.id,
+            author_is_bot=bool(message.author.bot),
+            author_role_ids=role_ids,
+            is_owner=is_owner,
+            bot_id=self.bot.user.id,
+            channel_id=channel.id,
+            parent_channel_id=parent_id,
+            is_thread=is_thread,
+            bot_participated_in_thread=is_thread and self.bridge.is_bot_active_thread(channel.id),
+            content=message.content or "",
+            mention_user_ids=mention_user_ids,
+            mention_role_ids=mention_role_ids,
+            mention_everyone=bool(getattr(message, "mention_everyone", False)),
+            is_reply_to_bot=is_reply_to_bot,
+            is_reply_message=is_reply_message,
+            has_attachments=bool(message.attachments),
+            policy=policy,
+        )
+        if not decision.admit:
             return
 
-        lock = self._locks.setdefault(message.channel.id, asyncio.Lock())
-        async with message.channel.typing():
-            async with lock:
-                reply = await self._get_reply_safely(
-                    message.channel, lambda: self.get_reply(message.guild.id, content)
-                )
-        if reply is None:
-            return
-        await self._send_reply(message.channel, reply)
-
-    async def _handle_dm(self, message: discord.Message):
-        user_conf = self.config.user(message.author)
-        if not await user_conf.enabled():
+        if not self.relay_server.is_connected and not self.relay_server.buffered_only:
+            log.debug("Dropping guild inbound in %s: Relay gateway is disconnected", channel.id)
             return
 
-        ctx = await self.bot.get_context(message)
-        if ctx.valid:
+        # Handle typed /thread directly on Discord before forwarding any prompt.
+        parsed_cmd = parse_typed_command(decision.cleaned_text) if decision.is_command else None
+        if parsed_cmd and parsed_cmd[0] == "thread":
+            await self._handle_typed_thread_command(message, parsed_cmd[1], is_thread)
             return
 
-        if not should_respond_dm(message, True):
-            return
+        effective_channel: Any = channel
+        auto_thread_created = False
+        auto_thread_initial_name: str | None = None
 
-        content = clean_bot_mentions(message.content, self.bot.user.id)
-        if not content:
-            return
+        if decision.should_auto_thread:
+            initial_name = derive_thread_name(decision.cleaned_text)
+            try:
+                thread = await message.create_thread(name=initial_name)
+                self._remember_seen_message(thread.id)
+                self.bridge.register_auto_thread(str(thread.id), initial_name)
+                effective_channel = thread
+                auto_thread_created = True
+                auto_thread_initial_name = initial_name
+            except (discord.Forbidden, discord.HTTPException) as exc:
+                log.warning("Auto-thread creation failed in channel %s: %s", channel.id, exc)
 
-        lock = self._locks.setdefault(message.channel.id, asyncio.Lock())
-        async with message.channel.typing():
-            async with lock:
-                reply = await self._get_reply_safely(
-                    message.channel, lambda: self.get_dm_reply(message.author.id, content)
-                )
-        if reply is None:
-            return
-        await self._send_reply(message.channel, reply)
-
-    async def _get_reply_safely(self, channel, get_reply) -> str:
-        """Call get_reply and send error messages to the channel; return None on failure"""
-        try:
-            return await get_reply()
-        except HermesNotConfigured:
-            await channel.send(
-                "The Hermes API server is not configured yet. The bot owner must run "
-                "`[p]hermes api url` and `[p]hermes api key`."
+        context: list[dict[str, Any]] | None = None
+        context_error = False
+        if decision.should_backfill and not is_thread:
+            context, context_error = await self.bridge.fetch_history_backfill(
+                channel,
+                message,
+                self.bot.user.id,
+                policy.history_backfill_limit,
             )
-        except HermesAPIError as e:
-            await channel.send(f"Hermes API error: {e}")
-        except asyncio.TimeoutError:
-            await channel.send("The Hermes agent took too long to respond.")
-        except aiohttp.ClientError as e:
-            await channel.send(f"Could not reach the Hermes API server: {e}")
-        return None
 
-    @staticmethod
-    async def _send_reply(channel, reply: str):
-        if not reply:
-            reply = "*(The Hermes agent returned an empty response.)*"
-        for page in pagify(reply):
-            await channel.send(page)
+        event = self.bridge.build_message_event(
+            message,
+            cleaned_text=decision.cleaned_text,
+            is_command=decision.is_command,
+            channel_override=effective_channel,
+            auto_thread_created=auto_thread_created,
+            auto_thread_initial_name=auto_thread_initial_name,
+            context=context,
+            context_error=context_error,
+        )
+        await self.relay_server.push_inbound(event)
+
+    async def _handle_typed_thread_command(
+        self,
+        message: discord.Message,
+        args: str,
+        is_thread: bool,
+    ) -> None:
+        if is_thread:
+            await message.channel.send("You are already inside a thread.")
+            return
+        thread_name = derive_thread_name(args or "Hermes Thread", max_len=100)
+        try:
+            thread = await message.create_thread(name=thread_name)
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            await message.channel.send(f"Could not create thread: {exc}")
+            return
+        self._remember_seen_message(thread.id)
+        self.bridge.register_auto_thread(str(thread.id), thread_name)
+        await thread.send(f"Thread **{thread_name}** started. Send a message here to chat with Hermes.")
+
+    @commands.Cog.listener()
+    async def on_interaction(self, interaction: discord.Interaction) -> None:
+        if interaction.type is not discord.InteractionType.component:
+            return
+        data = interaction.data or {}
+        custom_id = str(data.get("custom_id") or "")
+        decoded = decode_prompt_token(custom_id)
+        if decoded is None:
+            return
+
+        allowed, reason = await self.is_interaction_authorized(interaction)
+        if not allowed:
+            await interaction.response.send_message(reason, ephemeral=True)
+            return
+
+        if not self.relay_server.is_connected and not self.relay_server.buffered_only:
+            await interaction.response.send_message(
+                "Hermes gateway is currently disconnected.",
+                ephemeral=True,
+            )
+            return
+
+        prompt_id, option_id = decoded
+        await interaction.response.defer()
+        event = self.bridge.build_prompt_response_event(interaction, prompt_id, option_id)
+        await self.relay_server.push_inbound(event)

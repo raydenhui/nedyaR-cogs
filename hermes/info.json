@@ -2,18 +2,19 @@
     "author": [
         "nedyaR"
     ],
-    "install_msg": "Thanks for installing Hermes.\n\nThe bot owner must configure the API server first:\n[p]hermes api url <url>\n[p]hermes api key <key>\n\nThen an admin can assign a channel with [p]hermes channel and enable it with [p]hermes toggle.\nUsers can also chat with the agent in DMs after running [p]hermesdm toggle.",
+    "install_msg": "Thanks for installing Hermes.\n\nThe bot owner must configure the Relay connector first:\n[p]hermes relay secret\n(DMs the generated GATEWAY_RELAY_* settings for your Hermes .env file)\nIf Redbot runs inside Docker and Hermes runs on the host, set:\n[p]hermes relay host 0.0.0.0\n\nThen an admin can add a channel with [p]hermes channel add #channel, allow users/roles with [p]hermes allow user|role|all, and enable the cog with [p]hermes toggle.\nRun [p]slash enablecog hermes and [p]slash sync to expose /hermes slash commands.",
     "name": "Hermes",
-    "short": "Link a Hermes agent API server to a Discord text channel or DMs.",
-    "description": "Connect a Hermes agent API server (OpenAI-compatible endpoint) to your Red bot and chat with the agent in an assigned text channel or in your DMs. Channel conversations are shared per guild; DM conversations are private per user. State is managed server-side via the Hermes /v1/responses named conversations feature.",
-    "notes": "Requires a running Hermes agent gateway with the API server enabled (https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server).",
+    "short": "Native Hermes Agent Discord Relay connector embedded inside Redbot.",
+    "description": "Connect your Hermes Agent gateway directly to Redbot over an authenticated local WebSocket and HTTP Relay server. Exposes your Red bot as Hermes's native Discord integration with per-channel mention and free-response routing, eager auto-threading, history backfill, reactions, clarify/approval buttons, attachments, typed slash commands, and /hermes slash subcommands.",
+    "notes": "Requires a running Hermes Agent gateway configured with GATEWAY_RELAY_URL pointing at this cog's Relay server.",
     "tags": [
         "ai",
         "chat",
         "hermes",
         "agent",
-        "llm"
+        "llm",
+        "relay"
     ],
     "requirements": [],
-    "end_user_data_statement": "This cog stores per-guild settings (assigned channel, trigger mode, and a server-side conversation identifier) and per-user DM settings (an enabled flag and a server-side conversation identifier). No message content is persisted by the cog; messages are forwarded to the configured Hermes API server. Use the cog's commands to delete guild settings."
+    "end_user_data_statement": "This cog stores per-guild settings (enabled channels, thread rules, mention rules, and allowlisted user/role IDs), global DM access lists (user/role IDs), global Relay connection settings (host, port, gateway ID, and shared HMAC secret), and per-user DM opt-in flags. Message content, attachments, and media uploads under 25 MiB are forwarded in memory to the connected Hermes gateway and are not saved to Red Config. Use [p]hermes and [p]hermesdm commands to clear settings."
 }
