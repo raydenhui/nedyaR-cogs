@@ -11,6 +11,6 @@
 ## Checklist (check what applies)
 
 - [ ] Added or updated unit/integration tests for new pure logic and protocol paths
-- [ ] Kept `hermes/info.json` `"requirements": []` and pure modules free of `discord`/`redbot` imports
+- [ ] Kept cog `info.json` `"requirements": []` and pure modules free of `discord`/`redbot` imports
 - [ ] Updated `<cog>/README.md`, `<cog>/SPEC.md`, root `README.md`, and/or `AGENTS.md` (if behavior, setup, or invariants changed)
-- [ ] Confirmed no tokens, secrets, `.env` files, or service account JSONs are included
+- [ ] Confirmed no tokens, secrets, `.env` files, or API keys are included

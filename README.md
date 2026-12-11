@@ -25,7 +25,7 @@ Replace `[p]` with your bot's command prefix (for example `!`) and `<cog>` with 
 | Cog | Description | Requirements | Docs |
 | --- | --- | --- | --- |
 | `hermes` | Native [Hermes Agent](https://hermes-agent.nousresearch.com/) Discord integration (Relay WebSocket/HTTP, embedded MCP cog control, multi-profile routing, and Economy usage billing) | None | [README](hermes/README.md) · [SPEC](hermes/SPEC.md) |
-| `fcfinance` | FFXIV Free Company treasury ledger sync with Google Sheets (`Astrovalian Finance Report` schema) | `cryptography` | [README](fcfinance/README.md) · [SPEC](fcfinance/SPEC.md) |
+| `fcfinance` | FFXIV Free Company treasury ledger cog backed by self-hosted [CompanyLedger-Server](https://github.com/raydenhui/CompanyLedger-Server) | None | [README](fcfinance/README.md) · [SPEC](fcfinance/SPEC.md) |
 
 ## Development
 

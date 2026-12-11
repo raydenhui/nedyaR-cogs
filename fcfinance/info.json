@@ -3,20 +3,17 @@
         "nedyaR"
     ],
     "min_bot_version": "3.5.0",
-    "install_msg": "Thanks for installing FCFinance.\n\nSetup steps:\n1. Share your Google Sheet as Editor with a Google Service Account email.\n2. Configure the Service Account JSON as bot owner:\n   [p]fcfinance setup serviceaccount <json_or_attachment>\n3. Link the sheet in your Discord server:\n   [p]fcfinance config sheet <spreadsheet_id_or_url>\n   [p]fcfinance setup test\n4. Optional: set alert channel & polling interval:\n   [p]fcfinance config channel #fc-finance\n   [p]fcfinance config poll 5\n\nSee `[p]help fcfinance` for all commands.",
+    "install_msg": "Thanks for installing FCFinance.\n\nSetup steps:\n1. Create a `discord_bot` API key in your CompanyLedger-Server Web UI.\n2. Configure your server URL and API key as server admin:\n   [p]fcfinance config server https://ledger.example.com <api_key>\n   [p]fcfinance setup test\n3. Optional: set alert channel & polling interval:\n   [p]fcfinance config channel #fc-finance\n   [p]fcfinance config poll 5\n\nSee `[p]help fcfinance` for all commands.",
     "name": "FCFinance",
-    "short": "Track and log FFXIV Free Company finances synced with Google Sheets.",
-    "description": "Integrates Red-DiscordBot with an FFXIV Free Company Google Sheet ledger (Astrovalian Finance Report schema). Query live treasury KPIs, member deposit shares, active compound-interest loans, submersible fleet ROI & workshop consumables, record in-game Company Chest Gil audits, append transactions directly to FormRecord(Current), and post embed alerts when new transactions appear.",
-    "notes": "Requires a Google Cloud Service Account JSON key with the Google Sheets API enabled and Editor permission on the target spreadsheet.",
+    "short": "Track and log FFXIV Free Company finances synced with CompanyLedger-Server.",
+    "description": "Integrates Red-DiscordBot with a self-hosted CompanyLedger-Server instance. Query live treasury KPIs, member deposit shares, active compound-interest loans, submersible fleet ROI & workshop consumables, record in-game Company Chest Gil audits, log transactions, and post embed alerts when new transactions appear.",
+    "notes": "Requires a running CompanyLedger-Server instance and a scoped discord_bot API key.",
     "tags": [
         "ffxiv",
         "finance",
         "free-company",
-        "google-sheets",
         "submarines"
     ],
-    "requirements": [
-        "cryptography"
-    ],
-    "end_user_data_statement": "This cog stores per-guild configuration (spreadsheet ID, optional Google Form URL, notification channel ID, logger role ID, polling interval, and recent ledger deduplication keys) and the bot owner's Google Service Account credentials globally. Character names and transaction details typed by users in Discord commands are forwarded to the configured Google Sheet. Use the cog's setup/config commands to clear stored credentials or guild settings."
+    "requirements": [],
+    "end_user_data_statement": "This cog stores per-guild configuration (CompanyLedger-Server URL, API key, notification channel ID, logger role ID, polling interval, and recent ledger deduplication keys). Character names and transaction details typed by users in Discord commands are forwarded to the configured CompanyLedger-Server instance. Use the cog's config commands to clear stored settings."
 }
