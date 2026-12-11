@@ -132,7 +132,7 @@ Write plain text. Use short sentences and common words.
 - Explain what the reader needs to know. Do not pad.
 - Comments explain why, not what.
 
-Update `<cog>/SPEC.md` and `README.md` in the same pull request whenever behavior, configuration, or commands change.
+Update `<cog>/README.md`, `<cog>/SPEC.md`, and root `README.md` (when adding or changing a cog summary) in the same pull request whenever behavior, configuration, or commands change.
 
 ## Boundaries
 
@@ -140,7 +140,7 @@ Update `<cog>/SPEC.md` and `README.md` in the same pull request whenever behavio
 
 - Run `./scripts/test.sh` before opening a pull request.
 - Add unit tests for new pure logic and protocol paths.
-- Update `<cog>/SPEC.md`, `README.md`, and this file when architecture, setup, or invariants change.
+- Update `<cog>/README.md`, `<cog>/SPEC.md`, root `README.md` (if cog summaries change), and this file when architecture, setup, or invariants change.
 - Redact tokens and secrets in logs, errors, and command output.
 
 **Never**
