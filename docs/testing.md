@@ -79,8 +79,8 @@ Then reload the cog in Discord (`[p]reload hermes`) and run through this checkli
 6. Test attachment round-trip (send an image or ask the agent to send a generated image/file):
    - Attachment is transferred via `/relay/media` and rendered in Discord / read by the agent.
 7. Test embedded MCP cog control (if `mcp_servers.redbot` is configured):
-   - Verify `/health` shows `"mcp_enabled": true`.
-   - Ask Hermes to list cogs/guilds and run an allowlisted cog command (e.g., `Audio` or `FCFinance`).
+   - Verify `/health` shows `"mcp_enabled": true` and enable MCP in the test server (`[p]hermes mcp toggle`, `allowcog`, etc.).
+   - Ask Hermes to list cogs/guilds and run an allowlisted cog command (e.g., `Audio` or `FCFinance`), and verify other servers remain hidden/blocked until explicitly enabled.
 8. Test multi-profile routing (if >1 Hermes profile exists on the host):
    - Configure `[p]hermes profile owner default` and `[p]hermes profile guilddefault sandbox`.
    - Confirm owner DM runs in the `default` session/environment and test guild channel messages run in the `sandbox` profile (`terminal.backend: docker`, without host MCP tools).

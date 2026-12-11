@@ -480,6 +480,17 @@ class GuildCommands:
             profile_line += f"\nChannel overrides: {joined}"
         embed.add_field(name="Hermes Profile", value=profile_line, inline=False)
 
+        global_mcp = await self.refresh_mcp_policy()
+        guild_mcp = await self.refresh_guild_mcp_policy(ctx.guild.id)
+        if not global_mcp.enabled:
+            mcp_text = "Disabled (global `/mcp` endpoint off)"
+        elif not guild_mcp.enabled:
+            mcp_text = "Disabled (owner can enable with `[p]hermes mcp toggle`)"
+        else:
+            writes_lbl = "on" if guild_mcp.allow_discord_writes else "off"
+            mcp_text = f"Enabled (`{guild_mcp.command_mode}`, writes=`{writes_lbl}`)"
+        embed.add_field(name="MCP Status", value=mcp_text, inline=False)
+
         await ctx.send(embed=embed)
 
 

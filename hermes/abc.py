@@ -79,6 +79,16 @@ class MixinMeta(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def get_guild_mcp_policy(self, guild_id: int) -> MCPPolicy:
+        """Return cached per-guild MCPPolicy."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def refresh_guild_mcp_policy(self, guild_id: int) -> MCPPolicy:
+        """Reload per-guild MCPPolicy from Red Config."""
+        raise NotImplementedError
+
+    @abstractmethod
     def get_profile_policy(self) -> ProfileRoutingPolicy:
         """Return cached global ProfileRoutingPolicy."""
         raise NotImplementedError

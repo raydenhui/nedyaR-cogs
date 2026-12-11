@@ -83,10 +83,10 @@ The `hello` frame advertises `platform: "discord"` and supported `outbound` oper
 
 ### Exposed Tools (10)
 
-- **Discord inspection (read-only):** `redbot_list_guilds`, `redbot_get_guild_info` (channels, categories, active threads, voice channels + connected members, roles, filtered members), `redbot_get_channel_history`.
-- **Cog & command discovery (read-only):** `redbot_list_cogs`, `redbot_list_commands`, `redbot_get_command_help`.
+- **Discord inspection (read-only):** `redbot_list_guilds` (filters to MCP-enabled guilds when per-guild policy is active), `redbot_get_guild_info` (channels, categories, active threads, voice channels + connected members, roles, filtered members), `redbot_get_channel_history`.
+- **Cog & command discovery (read-only):** `redbot_list_cogs`, `redbot_list_commands`, `redbot_get_command_help` (all accept optional `guild_id` to evaluate against that server's policy).
 - **General cog execution:** `redbot_run_command` resolves any loaded cog's command (including subcommands and aliases) and invokes it in Redbot's live runtime through `CapturedContext`.
-- **Guarded Discord writes:** `redbot_send_message`, `redbot_manage_role` (`add`/`remove`/`create`/`delete`), `redbot_manage_channel` (`create_text`/`create_voice`/`edit`/`delete`/`pin`/`unpin`).
+- **Guarded Discord writes:** `redbot_send_message`, `redbot_manage_role` (`add`/`remove`/`create`/`delete`), `redbot_manage_channel` (`create_text`/`create_voice`/`edit`/`delete`/`pin`/`unpin`) — gated by `allow_discord_writes`.
 
 ### `CapturedContext` Execution Model
 
@@ -95,10 +95,11 @@ The `hello` frame advertises `platform: "discord"` and supported `outbound` oper
 - Setting `deliver_to_channel=True` (per call or via `[p]hermes mcp deliver on`) sends via `self.channel.send(...)` in addition to capturing output.
 - Cancels runaway tasks cleanly after `timeout` seconds (`1`-`60`, default `15`) via `asyncio.wait` + `task.cancel()`, returning partial captured output with `timed_out: true`.
 
-### MCP Security Policy (Fail-Closed)
+### MCP Security Policy (Fail-Closed, Per Server)
 
+- **Global kill switch + per-guild isolation:** Global `mcp_enabled` defaults to `True` (controls `/mcp` HTTP availability and non-guild DM calls via `[p]hermes mcp endpoint`). Every guild's `mcp_enabled` defaults to **`False`** so servers expose no inspection, cog commands, or Discord writes via MCP until explicitly enabled by the bot owner inside that server.
 - **`command_mode` defaults to `"allowlist"`** with empty `allowed_cogs` and `allowed_commands`. Modes: `"disabled"`, `"allowlist"`, `"all_safe"`.
-- **`allow_discord_writes` defaults to `False`.** `redbot_send_message`, `redbot_manage_role`, and `redbot_manage_channel` reject calls until enabled by the bot owner.
+- **`allow_discord_writes` defaults to `False`.** `redbot_send_message`, `redbot_manage_role`, and `redbot_manage_channel` reject calls for that server until `[p]hermes mcp discordwrites on` is enabled there. Relay chat replies and allowlisted cog commands do not require `discordwrites`.
 - **`HARD_BLOCKED_COMMANDS` are always rejected**, even under `all_safe` mode or explicit allowlists (matched by exact name or prefix):
   `eval`, `debug`, `py`, `repl`, `mock`, `mockmsg`, `su`, `sudo`, `shutdown`, `restart`, `set token`, `set api`, `set owner`, `set addowner`, `set removeowner`, `hermes relay secret`, `hermes relay env`, `hermes mcp`, `hermes profile`.
 - **Actor authorization:** Defaults to Redbot owners only; additional user IDs require `[p]hermes mcp allowactor`.
@@ -198,6 +199,16 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `allow_mention_roles`: `False`
 - `allow_mention_users`: `True`
 - `allow_mention_replied_user`: `True`
+- `mcp_enabled`: `False` (per-server MCP fail-closed default)
+- `mcp_command_mode`: `"allowlist"` (`disabled` | `allowlist` | `all_safe`)
+- `mcp_allowed_cogs`: `[]`
+- `mcp_denied_cogs`: `[]`
+- `mcp_allowed_commands`: `[]`
+- `mcp_denied_commands`: `[]`
+- `mcp_allow_discord_writes`: `False`
+- `mcp_default_deliver_to_channel`: `False`
+- `mcp_allowed_actors`: `[]`
+- `mcp_command_timeout`: `15.0`
 
 ### User
 
@@ -219,8 +230,9 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `[p]hermes dm allowrole | denyrole <role>`
 - `[p]hermes dm view`
 - `[p]hermes mcp view`
-- `[p]hermes mcp toggle`
-- `[p]hermes mcp mode <disabled|allowlist|all_safe>`
+- `[p]hermes mcp toggle` (toggles current server MCP, or global `/mcp` when run in DM)
+- `[p]hermes mcp endpoint <on|off>` (global `/mcp` HTTP endpoint master switch)
+- `[p]hermes mcp mode <disabled|allowlist|all_safe>` (scoped to current server or DM global default)
 - `[p]hermes mcp allowcog <cog_name>` / `denycog <cog_name>` / `removecog <cog_name>`
 - `[p]hermes mcp allowcmd <command>` / `denycmd <command>` / `removecmd <command>`
 - `[p]hermes mcp discordwrites <on|off>`

@@ -24,6 +24,7 @@ from .mcp_policy import (
     MCPPolicy,
     evaluate_mcp_command,
     is_mcp_actor_allowed,
+    resolve_effective_mcp_policy,
     scrub_obj,
     scrub_secrets,
 )
@@ -490,11 +491,46 @@ class RedbotMCPBridge:
         bot: Any,
         *,
         get_mcp_policy: Callable[[], MCPPolicy],
+        get_guild_mcp_policy: Optional[Callable[[int], MCPPolicy]] = None,
         get_secrets: Optional[Callable[[], Iterable[Optional[str]]]] = None,
     ) -> None:
         self.bot = bot
         self._get_mcp_policy = get_mcp_policy
+        self._get_guild_mcp_policy = get_guild_mcp_policy
         self._get_secrets = get_secrets or (lambda: ())
+
+    def _resolve_policy(self, guild_id: Optional[int] = None) -> MCPPolicy:
+        global_policy = self._get_mcp_policy()
+        if not global_policy.enabled:
+            return MCPPolicy(enabled=False, command_mode="disabled")
+        if guild_id is None or self._get_guild_mcp_policy is None:
+            return global_policy
+        return resolve_effective_mcp_policy(global_policy, self._get_guild_mcp_policy(int(guild_id)))
+
+    @staticmethod
+    def _policy_summary(policy: MCPPolicy) -> dict[str, Any]:
+        return {
+            "enabled": policy.enabled,
+            "command_mode": policy.command_mode,
+            "allow_discord_writes": policy.allow_discord_writes,
+            "default_deliver_to_channel": policy.default_deliver_to_channel,
+            "allowed_cogs": list(policy.allowed_cogs),
+            "denied_cogs": list(policy.denied_cogs),
+            "allowed_commands": list(policy.allowed_commands),
+            "denied_commands": list(policy.denied_commands),
+        }
+
+    def _disabled_error(self, guild_id: Optional[int] = None) -> dict[str, Any]:
+        global_policy = self._get_mcp_policy()
+        if not global_policy.enabled or guild_id is None:
+            return {"ok": False, "error": "MCP endpoint is disabled."}
+        return {
+            "ok": False,
+            "error": (
+                f"MCP is disabled for guild {guild_id}. "
+                "The bot owner can enable it in that server with '[p]hermes mcp toggle'."
+            ),
+        }
 
     def _collect_secrets(self) -> list[Optional[str]]:
         values = list(self._get_secrets())
@@ -591,9 +627,9 @@ class RedbotMCPBridge:
     # ── Read / Inspection Tools ──────────────────────────────────────────
 
     async def _tool_redbot_list_guilds(self, _args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        policy = self._get_mcp_policy()
-        if not policy.enabled:
-            return {"ok": False, "error": "MCP endpoint is disabled."}, True
+        global_policy = self._get_mcp_policy()
+        if not global_policy.enabled:
+            return self._disabled_error(), True
 
         bot_user = getattr(self.bot, "user", None)
         owner_ids = sorted(int(oid) for oid in (getattr(self.bot, "owner_ids", ()) or ()))
@@ -602,12 +638,16 @@ class RedbotMCPBridge:
 
         guilds_out = []
         for g in getattr(self.bot, "guilds", ()) or ():
+            g_policy = self._resolve_policy(g.id)
+            if self._get_guild_mcp_policy is not None and not g_policy.enabled:
+                continue
             guilds_out.append(
                 {
                     "id": str(g.id),
                     "name": str(g.name),
                     "member_count": getattr(g, "member_count", len(getattr(g, "members", ()) or ())),
                     "owner_id": str(getattr(g, "owner_id", "")) if getattr(g, "owner_id", None) else None,
+                    "mcp_policy": self._policy_summary(g_policy),
                 }
             )
 
@@ -620,28 +660,22 @@ class RedbotMCPBridge:
                     "owner_ids": [str(oid) for oid in owner_ids],
                 },
                 "loaded_cogs": sorted((getattr(self.bot, "cogs", {}) or {}).keys()),
-                "mcp_policy": {
-                    "command_mode": policy.command_mode,
-                    "allow_discord_writes": policy.allow_discord_writes,
-                    "default_deliver_to_channel": policy.default_deliver_to_channel,
-                    "allowed_cogs": list(policy.allowed_cogs),
-                    "denied_cogs": list(policy.denied_cogs),
-                    "allowed_commands": list(policy.allowed_commands),
-                    "denied_commands": list(policy.denied_commands),
-                },
+                "mcp_policy": self._policy_summary(global_policy),
                 "guilds": guilds_out,
             },
             False,
         )
 
     async def _tool_redbot_get_guild_info(self, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        policy = self._get_mcp_policy()
-        if not policy.enabled:
-            return {"ok": False, "error": "MCP endpoint is disabled."}, True
+        if not self._get_mcp_policy().enabled:
+            return self._disabled_error(), True
 
         guild, err = self._get_guild_or_error(args.get("guild_id"))
         if err is not None:
             return err, True
+        policy = self._resolve_policy(guild.id)
+        if not policy.enabled:
+            return self._disabled_error(guild.id), True
 
         text_channels = [
             {
@@ -708,6 +742,7 @@ class RedbotMCPBridge:
                 "member_count": getattr(guild, "member_count", len(getattr(guild, "members", ()) or ())),
                 "owner_id": str(getattr(guild, "owner_id", "")) if getattr(guild, "owner_id", None) else None,
             },
+            "mcp_policy": self._policy_summary(policy),
             "categories": categories,
             "text_channels": text_channels,
             "voice_channels": voice_channels,
@@ -746,13 +781,17 @@ class RedbotMCPBridge:
         return out, False
 
     async def _tool_redbot_get_channel_history(self, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        policy = self._get_mcp_policy()
-        if not policy.enabled:
-            return {"ok": False, "error": "MCP endpoint is disabled."}, True
+        if not self._get_mcp_policy().enabled:
+            return self._disabled_error(), True
 
         channel = await self._resolve_channel(args.get("channel_id"))
         if channel is None:
             return {"ok": False, "error": f"Channel not found: {args.get('channel_id')}"}, True
+        ch_guild = getattr(channel, "guild", None)
+        ch_gid = ch_guild.id if ch_guild is not None else None
+        policy = self._resolve_policy(ch_gid)
+        if not policy.enabled:
+            return self._disabled_error(ch_gid), True
         if not hasattr(channel, "history"):
             return {"ok": False, "error": f"Channel {channel.id} does not support message history"}, True
 
@@ -807,10 +846,13 @@ class RedbotMCPBridge:
 
     # ── Cog & Command Discovery Tools ────────────────────────────────────
 
-    async def _tool_redbot_list_cogs(self, _args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        policy = self._get_mcp_policy()
+    async def _tool_redbot_list_cogs(self, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        if not self._get_mcp_policy().enabled:
+            return self._disabled_error(), True
+        guild_id = _parse_optional_int_id(args.get("guild_id"), "guild_id")
+        policy = self._resolve_policy(guild_id)
         if not policy.enabled:
-            return {"ok": False, "error": "MCP endpoint is disabled."}, True
+            return self._disabled_error(guild_id), True
 
         all_cmds = list(self.bot.walk_commands())
         counts: dict[str, int] = {}
@@ -839,12 +881,23 @@ class RedbotMCPBridge:
                 }
             )
 
-        return {"ok": True, "command_mode": policy.command_mode, "cogs": cogs_out}, False
+        return (
+            {
+                "ok": True,
+                "guild_id": str(guild_id) if guild_id is not None else None,
+                "command_mode": policy.command_mode,
+                "cogs": cogs_out,
+            },
+            False,
+        )
 
     async def _tool_redbot_list_commands(self, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        policy = self._get_mcp_policy()
+        if not self._get_mcp_policy().enabled:
+            return self._disabled_error(), True
+        guild_id = _parse_optional_int_id(args.get("guild_id"), "guild_id")
+        policy = self._resolve_policy(guild_id)
         if not policy.enabled:
-            return {"ok": False, "error": "MCP endpoint is disabled."}, True
+            return self._disabled_error(guild_id), True
 
         cog_filter = str(args.get("cog") or "").strip().lower()
         query = str(args.get("query") or "").strip().lower()
@@ -890,18 +943,30 @@ class RedbotMCPBridge:
             )
 
         items.sort(key=lambda item: item["qualified_name"])
-        return {"ok": True, "count": len(items), "commands": items}, False
+        return (
+            {
+                "ok": True,
+                "guild_id": str(guild_id) if guild_id is not None else None,
+                "count": len(items),
+                "commands": items,
+            },
+            False,
+        )
 
     async def _tool_redbot_get_command_help(self, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        policy = self._get_mcp_policy()
+        if not self._get_mcp_policy().enabled:
+            return self._disabled_error(), True
+        guild_id = _parse_optional_int_id(args.get("guild_id"), "guild_id")
+        policy = self._resolve_policy(guild_id)
         if not policy.enabled:
-            return {"ok": False, "error": "MCP endpoint is disabled."}, True
+            return self._disabled_error(guild_id), True
 
         raw_cmd = str(args.get("command") or "").strip()
         if not raw_cmd:
             return {"ok": False, "error": "command is required"}, True
 
-        prefixes = await self._valid_prefixes(None)
+        target_guild = self.bot.get_guild(guild_id) if guild_id is not None else None
+        prefixes = await self._valid_prefixes(target_guild)
         cmd, qname, cname = resolve_command_from_text(self.bot, raw_cmd, prefixes=prefixes)
         if cmd is None:
             return {"ok": False, "error": f"Unknown Redbot command: {raw_cmd}"}, True
@@ -935,6 +1000,7 @@ class RedbotMCPBridge:
         return (
             {
                 "ok": True,
+                "guild_id": str(guild_id) if guild_id is not None else None,
                 "qualified_name": qname,
                 "aliases": list(getattr(cmd, "aliases", ()) or ()),
                 "cog": cname,
@@ -971,9 +1037,8 @@ class RedbotMCPBridge:
     # ── General Cog Command Execution ────────────────────────────────────
 
     async def _tool_redbot_run_command(self, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        policy = self._get_mcp_policy()
-        if not policy.enabled:
-            return {"ok": False, "error": "MCP endpoint is disabled."}, True
+        if not self._get_mcp_policy().enabled:
+            return self._disabled_error(), True
         if getattr(self.bot, "user", None) is None:
             return {"ok": False, "error": "Redbot is not ready yet (bot user unavailable)."}, True
 
@@ -1000,8 +1065,21 @@ class RedbotMCPBridge:
                 return {"ok": False, "error": "channel_id does not belong to guild_id"}, True
         elif explicit_channel is not None and getattr(explicit_channel, "guild", None) is not None:
             guild = explicit_channel.guild
+        elif self._get_guild_mcp_policy is not None:
+            enabled_guilds = [
+                g
+                for g in (getattr(self.bot, "guilds", ()) or ())
+                if self._resolve_policy(g.id).enabled
+            ]
+            if len(enabled_guilds) == 1:
+                guild = enabled_guilds[0]
         elif len(getattr(self.bot, "guilds", ()) or ()) == 1:
             guild = self.bot.guilds[0]
+
+        target_gid = guild.id if guild is not None else None
+        policy = self._resolve_policy(target_gid)
+        if not policy.enabled:
+            return self._disabled_error(target_gid), True
 
         prefixes = await self._valid_prefixes(guild)
         cmd_text, invoke_prefix = self._strip_prefix(raw_command, prefixes)
@@ -1138,28 +1216,32 @@ class RedbotMCPBridge:
 
     # ── Guarded Discord Write Tools ──────────────────────────────────────
 
-    def _check_write_allowed(self) -> Optional[dict[str, Any]]:
-        policy = self._get_mcp_policy()
+    def _check_write_allowed(self, guild_id: Optional[int] = None) -> Optional[dict[str, Any]]:
+        policy = self._resolve_policy(guild_id)
         if not policy.enabled:
-            return {"ok": False, "error": "MCP endpoint is disabled."}
+            return self._disabled_error(guild_id)
         if not policy.allow_discord_writes:
+            scope_hint = f" for guild {guild_id}" if guild_id is not None else ""
             return {
                 "ok": False,
                 "error": (
-                    "Blocked by MCP policy (allow_discord_writes=False). "
+                    f"Blocked by MCP policy (allow_discord_writes=False{scope_hint}). "
                     "The bot owner can enable it with '[p]hermes mcp discordwrites on'."
                 ),
             }
         return None
 
     async def _tool_redbot_send_message(self, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        denied = self._check_write_allowed()
-        if denied is not None:
-            return denied, True
+        if not self._get_mcp_policy().enabled:
+            return self._disabled_error(), True
 
         channel = await self._resolve_channel(args.get("channel_id"))
         if channel is None:
             return {"ok": False, "error": f"Channel not found: {args.get('channel_id')}"}, True
+        ch_guild = getattr(channel, "guild", None)
+        denied = self._check_write_allowed(ch_guild.id if ch_guild is not None else None)
+        if denied is not None:
+            return denied, True
         content = str(args.get("content") or "")
         if not content.strip():
             return {"ok": False, "error": "content must not be empty"}, True
@@ -1195,13 +1277,15 @@ class RedbotMCPBridge:
         )
 
     async def _tool_redbot_manage_role(self, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        denied = self._check_write_allowed()
-        if denied is not None:
-            return denied, True
+        if not self._get_mcp_policy().enabled:
+            return self._disabled_error(), True
 
         guild, err = self._get_guild_or_error(args.get("guild_id"))
         if err is not None:
             return err, True
+        denied = self._check_write_allowed(guild.id)
+        if denied is not None:
+            return denied, True
 
         action = str(args.get("action") or "").strip().lower()
         reason = str(args.get("reason") or "Hermes MCP action")
@@ -1282,13 +1366,15 @@ class RedbotMCPBridge:
             return {"ok": False, "error": f"Role operation failed: {exc}"}, True
 
     async def _tool_redbot_manage_channel(self, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        denied = self._check_write_allowed()
-        if denied is not None:
-            return denied, True
+        if not self._get_mcp_policy().enabled:
+            return self._disabled_error(), True
 
         guild, err = self._get_guild_or_error(args.get("guild_id"))
         if err is not None:
             return err, True
+        denied = self._check_write_allowed(guild.id)
+        if denied is not None:
+            return denied, True
 
         action = str(args.get("action") or "").strip().lower()
         reason = str(args.get("reason") or "Hermes MCP action")

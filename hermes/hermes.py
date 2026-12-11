@@ -80,6 +80,16 @@ DEFAULT_GUILD: dict[str, object] = {
     "allow_mention_roles": False,
     "allow_mention_users": True,
     "allow_mention_replied_user": True,
+    "mcp_enabled": False,
+    "mcp_command_mode": "allowlist",
+    "mcp_allowed_cogs": [],
+    "mcp_denied_cogs": [],
+    "mcp_allowed_commands": [],
+    "mcp_denied_commands": [],
+    "mcp_allow_discord_writes": False,
+    "mcp_default_deliver_to_channel": False,
+    "mcp_allowed_actors": [],
+    "mcp_command_timeout": 15.0,
 }
 
 DEFAULT_USER: dict[str, object] = {
@@ -104,6 +114,7 @@ class Hermes(
         self.config.register_user(**DEFAULT_USER)
 
         self._guild_policies: dict[int, GuildPolicy] = {}
+        self._guild_mcp_policies: dict[int, MCPPolicy] = {}
         self._mcp_policy = MCPPolicy()
         self._profile_policy = ProfileRoutingPolicy()
         self._seen_message_ids: OrderedDict[int, None] = OrderedDict()
@@ -120,6 +131,7 @@ class Hermes(
         self.mcp_bridge = RedbotMCPBridge(
             bot=bot,
             get_mcp_policy=self.get_mcp_policy,
+            get_guild_mcp_policy=self.get_guild_mcp_policy,
             get_secrets=lambda: (self.relay_server.secret, self.relay_server.mcp_secret),
         )
         self.mcp_handler = MCPServerHandler(self.mcp_bridge.execute_tool)
@@ -129,6 +141,7 @@ class Hermes(
         all_guilds = await self.config.all_guilds()
         for gid, data in all_guilds.items():
             self._guild_policies[int(gid)] = GuildPolicy.from_mapping(data)
+            self._guild_mcp_policies[int(gid)] = MCPPolicy.for_guild_mapping(data)
         await self.refresh_mcp_policy()
         await self.refresh_profile_policy()
 
@@ -212,6 +225,17 @@ class Hermes(
         policy = MCPPolicy.from_mapping(data)
         self._mcp_policy = policy
         self.relay_server.update_mcp(enabled=policy.enabled)
+        return policy
+
+    def get_guild_mcp_policy(self, guild_id: int) -> MCPPolicy:
+        """Return cached fail-closed per-guild ``MCPPolicy``."""
+        return self._guild_mcp_policies.get(int(guild_id), MCPPolicy(enabled=False))
+
+    async def refresh_guild_mcp_policy(self, guild_id: int) -> MCPPolicy:
+        """Reload per-guild ``MCPPolicy`` from Red Config."""
+        data = await self.config.guild_from_id(guild_id).all()
+        policy = MCPPolicy.for_guild_mapping(data)
+        self._guild_mcp_policies[int(guild_id)] = policy
         return policy
 
     def get_profile_policy(self) -> ProfileRoutingPolicy:

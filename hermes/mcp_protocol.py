@@ -20,10 +20,12 @@ MCP_SERVER_INFO: dict[str, str] = {
 
 MCP_SERVER_INSTRUCTIONS = (
     "Inspect live Discord servers, channels, voice users, and Redbot cogs, and run allowlisted "
-    "Redbot cog commands inside Redbot's live runtime. Use redbot_list_guilds and "
-    "redbot_get_guild_info to inspect servers, channels, roles, and voice state; use "
-    "redbot_list_cogs, redbot_list_commands, and redbot_get_command_help to discover available "
-    "commands from any loaded cog; and use redbot_run_command to invoke allowlisted cog commands."
+    "Redbot cog commands inside Redbot's live runtime. MCP policies are configured per Discord server "
+    "(fail-closed by default); pass guild_id to discovery and execution tools to check or act in a "
+    "specific server. Use redbot_list_guilds and redbot_get_guild_info to inspect servers, channels, "
+    "roles, and voice state; use redbot_list_cogs, redbot_list_commands, and redbot_get_command_help "
+    "to discover available commands from any loaded cog; and use redbot_run_command to invoke "
+    "allowlisted cog commands."
 )
 
 ToolExecutor = Callable[[str, dict[str, Any]], Awaitable[tuple[Any, bool]]]
@@ -109,7 +111,14 @@ MCP_TOOLS: tuple[dict[str, Any], ...] = (
     {
         "name": "redbot_list_cogs",
         "description": "List all loaded Redbot cogs, their command counts, and whether MCP command policy allows them.",
-        "inputSchema": _schema({}),
+        "inputSchema": _schema(
+            {
+                "guild_id": {
+                    "type": "string",
+                    "description": "Optional Discord guild ID to evaluate that server's MCP policy.",
+                }
+            }
+        ),
         "annotations": _annotations(read_only=True, destructive=False, open_world=False),
     },
     {
@@ -117,6 +126,10 @@ MCP_TOOLS: tuple[dict[str, Any], ...] = (
         "description": "Discover Redbot commands across loaded cogs with signatures, aliases, and MCP policy allowance.",
         "inputSchema": _schema(
             {
+                "guild_id": {
+                    "type": "string",
+                    "description": "Optional Discord guild ID to evaluate that server's MCP policy.",
+                },
                 "cog": {"type": "string", "description": "Optional cog name filter (case-insensitive)."},
                 "query": {"type": "string", "description": "Optional substring filter on command name, alias, or help."},
                 "include_subcommands": {
@@ -139,6 +152,10 @@ MCP_TOOLS: tuple[dict[str, Any], ...] = (
         "inputSchema": _schema(
             {
                 "command": {"type": "string", "description": "Command path or alias (for example 'play' or 'audioset lyrics')."},
+                "guild_id": {
+                    "type": "string",
+                    "description": "Optional Discord guild ID to evaluate that server's MCP policy.",
+                },
             },
             required=("command",),
         ),
