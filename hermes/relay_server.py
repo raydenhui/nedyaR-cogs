@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import json
 import logging
 import uuid
@@ -28,6 +29,7 @@ MAX_REQUEST_BYTES = 26 * 1024 * 1024  # > 25 MiB so /relay/media uploads succeed
 MAX_BUFFERED_EVENTS = 100
 
 OutboundCallback = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+MCPCallback = Callable[[Any], Awaitable[Optional[dict[str, Any]]]]
 
 
 class RelayServer:
@@ -43,6 +45,9 @@ class RelayServer:
         bot_id: str = "",
         media_store: Optional[MediaStore] = None,
         on_outbound: Optional[OutboundCallback] = None,
+        on_mcp: Optional[MCPCallback] = None,
+        mcp_enabled: bool = True,
+        mcp_secret: Optional[str] = None,
         label: str = "Discord (Redbot)",
     ) -> None:
         self.host = host
@@ -52,6 +57,9 @@ class RelayServer:
         self.bot_id = str(bot_id or "")
         self.media_store = media_store if media_store is not None else MediaStore()
         self._on_outbound = on_outbound
+        self._on_mcp = on_mcp
+        self.mcp_enabled = bool(mcp_enabled)
+        self.mcp_secret = mcp_secret
         self.label = label
 
         self._runner: Optional[web.AppRunner] = None
@@ -118,6 +126,20 @@ class RelayServer:
     def set_outbound_handler(self, handler: OutboundCallback) -> None:
         self._on_outbound = handler
 
+    def set_mcp_handler(self, handler: Optional[MCPCallback]) -> None:
+        self._on_mcp = handler
+
+    def update_mcp(
+        self,
+        *,
+        enabled: Optional[bool] = None,
+        secret: Optional[str] = None,
+    ) -> None:
+        if enabled is not None:
+            self.mcp_enabled = bool(enabled)
+        if secret is not None:
+            self.mcp_secret = secret
+
     async def start(self) -> None:
         """Bind and start the HTTP/WebSocket server."""
         if self.is_listening:
@@ -127,6 +149,9 @@ class RelayServer:
         app.router.add_post("/relay/media", self._handle_media_upload)
         app.router.add_get("/relay/media/{media_id}", self._handle_media_download)
         app.router.add_post("/relay/policy", self._handle_policy)
+        app.router.add_post("/mcp", self._handle_mcp_post)
+        app.router.add_get("/mcp", self._handle_mcp_method_not_allowed)
+        app.router.add_delete("/mcp", self._handle_mcp_delete)
         app.router.add_get("/health", self._handle_health)
 
         runner = web.AppRunner(app, access_log=None)
@@ -367,6 +392,52 @@ class RelayServer:
         self._last_policy = payload
         return web.json_response({"ok": True}, status=200)
 
+    def _check_mcp_auth(self, request: web.Request) -> Optional[web.Response]:
+        if not self.mcp_enabled or self._on_mcp is None:
+            return web.json_response({"error": "mcp disabled"}, status=404)
+        auth_header = request.headers.get("Authorization") or ""
+        scheme, _, token = auth_header.partition(" ")
+        raw_token = token.strip()
+        if scheme.lower() != "bearer" or not raw_token:
+            return web.json_response({"error": "missing bearer token"}, status=401)
+        static_secret = self.mcp_secret or self.secret
+        if static_secret and hmac.compare_digest(raw_token, static_secret):
+            return None
+        if verify_bearer(
+            auth_header,
+            self.secret,
+            expected_gateway_id=self.gateway_id or None,
+        ).ok:
+            return None
+        return web.json_response({"error": "unauthorized"}, status=401)
+
+    async def _handle_mcp_method_not_allowed(self, _request: web.Request) -> web.Response:
+        if not self.mcp_enabled or self._on_mcp is None:
+            return web.json_response({"error": "mcp disabled"}, status=404)
+        return web.Response(status=405, headers={"Allow": "POST, DELETE"})
+
+    async def _handle_mcp_delete(self, request: web.Request) -> web.Response:
+        denied = self._check_mcp_auth(request)
+        if denied is not None:
+            return denied
+        return web.json_response({"ok": True}, status=200)
+
+    async def _handle_mcp_post(self, request: web.Request) -> web.Response:
+        denied = self._check_mcp_auth(request)
+        if denied is not None:
+            return denied
+        try:
+            payload = await request.json()
+        except (json.JSONDecodeError, ValueError):
+            return web.json_response(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+                status=400,
+            )
+        response = await self._on_mcp(payload)
+        if response is None:
+            return web.Response(status=202)
+        return web.json_response(response, status=200)
+
     async def _handle_health(self, _request: web.Request) -> web.Response:
         return web.json_response(
             {
@@ -380,5 +451,6 @@ class RelayServer:
                 "buffered_only": self._buffered_only,
                 "manifest_commands": len(self._command_manifest),
                 "advertised_ops": list(SUPPORTED_OPS),
+                "mcp_enabled": bool(self.mcp_enabled and self._on_mcp is not None),
             }
         )

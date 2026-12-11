@@ -176,6 +176,11 @@ class RelayCommands:
             value=str(len(srv.command_manifest)),
             inline=True,
         )
+        embed.add_field(
+            name="MCP Endpoint",
+            value="Enabled (`/mcp`)" if srv.mcp_enabled else "Disabled",
+            inline=True,
+        )
         await ctx.send(embed=embed)
 
     @GuildCommands.hermes_relay.command(name="env")
