@@ -244,6 +244,10 @@ class TrackedTurn:
     model: str = ""
     provider: str = ""
     received_exact_usage: bool = False
+    webhook_correlated: bool = False
+    post_llm_received: bool = False
+    processing_started: bool = False
+    relay_completed: bool = False
     sent_message_lengths: dict[str, int] = field(default_factory=dict)
     settled: bool = False
 
@@ -700,15 +704,40 @@ class TurnUsageCorrelator:
         *,
         now: Optional[float] = None,
     ) -> Optional[TrackedTurn]:
-        """Track outbound Discord message lengths per message ID (deduplicating edits)."""
-        if op not in ("send", "edit", "send_media"):
-            return None
+        """Track outbound Discord deliveries, typing keepalives, and ack reactions."""
         if not result.get("success"):
+            return None
+        ts = time.monotonic() if now is None else float(now)
+
+        if op == "react":
+            mid = str(metadata.get("message_id") or "").strip()
+            if mid and (tracked_id := self._by_message_id.get(mid)):
+                turn = self._turns.get(tracked_id)
+            else:
+                turn = self._find_outbound_turn(chat_id, metadata)
+            if turn is None or turn.settled:
+                return None
+            emoji = str(metadata.get("emoji") or content or "").strip()
+            remove = bool(metadata.get("remove", False))
+            if emoji == "\U0001f440" and not remove:
+                turn.processing_started = True
+            elif (emoji == "\U0001f440" and remove) or (emoji in ("\u2705", "\u274c") and not remove):
+                turn.relay_completed = True
+            turn.last_activity_at = ts
+            return turn
+
+        if op == "typing":
+            turn = self._find_outbound_turn(chat_id, metadata)
+            if turn is None or turn.settled:
+                return None
+            turn.last_activity_at = ts
+            return turn
+
+        if op not in ("send", "edit", "send_media"):
             return None
         turn = self._find_outbound_turn(chat_id, metadata)
         if turn is None:
             return None
-        ts = time.monotonic() if now is None else float(now)
         msg_id = str(result.get("message_id") or metadata.get("message_id") or f"op:{op}:{len(turn.sent_message_lengths)}")
         turn.sent_message_lengths[msg_id] = len(content or "")
         turn.last_activity_at = ts
@@ -745,13 +774,18 @@ class TurnUsageCorrelator:
         candidates = [
             t
             for t in reversed(self._turns.values())
-            if not t.settled and t.profile == profile
+            if not t.settled and not t.post_llm_received and t.profile == profile
         ]
         if not candidates:
             if session_id:
                 existing_id = self._by_session_id.get(session_id)
                 existing = self._turns.get(existing_id) if existing_id else None
-                if existing and not existing.settled and existing.profile == profile:
+                if (
+                    existing
+                    and not existing.settled
+                    and not existing.post_llm_received
+                    and existing.profile == profile
+                ):
                     return existing
             return None
 
@@ -782,7 +816,12 @@ class TurnUsageCorrelator:
         if session_id:
             existing_id = self._by_session_id.get(session_id)
             existing = self._turns.get(existing_id) if existing_id else None
-            if existing and not existing.settled and existing.profile == profile:
+            if (
+                existing
+                and not existing.settled
+                and not existing.post_llm_received
+                and existing.profile == profile
+            ):
                 return existing
         return None
 
@@ -794,6 +833,8 @@ class TurnUsageCorrelator:
         if session_id:
             tid = self._by_session_id.get(session_id)
             if tid and (turn := self._turns.get(tid)) is not None:
+                if hermes_turn_id and turn.hermes_turn_id and hermes_turn_id != turn.hermes_turn_id:
+                    return None
                 return turn
         return None
 
@@ -820,6 +861,10 @@ class TurnUsageCorrelator:
         if platform not in _ALLOWED_WEBHOOK_PLATFORMS:
             return "ignored", None
 
+        origin = str(extra.get("origin") or payload.get("origin") or "").strip().lower()
+        if origin == "background_review":
+            return "ignored", None
+
         if event == "post_gateway_admission":
             msg_id = str(extra.get("message_id") or "").strip()
             turn = self._turns.get(self._by_message_id.get(msg_id, "")) if msg_id else None
@@ -829,14 +874,21 @@ class TurnUsageCorrelator:
                 uid = str(src.get("user_id") or "").strip()
                 cid = str(src.get("chat_id") or "").strip()
                 for cand in reversed(self._turns.values()):
-                    if not cand.settled and cand.profile == profile and cand.user_id == uid and cand.channel_id == cid:
+                    if (
+                        not cand.settled
+                        and not cand.post_llm_received
+                        and cand.profile == profile
+                        and cand.user_id == uid
+                        and cand.channel_id == cid
+                    ):
                         turn = cand
                         break
-            if turn is None or turn.settled:
+            if turn is None or turn.settled or turn.post_llm_received:
                 return "unmatched", None
             skey = str(extra.get("session_key") or "").strip()
             if skey:
                 turn.session_key = skey
+            turn.webhook_correlated = True
             turn.last_activity_at = ts
             return "correlated", turn
 
@@ -852,9 +904,10 @@ class TurnUsageCorrelator:
                 user_message=user_msg,
                 session_id=session_id,
             )
-            if turn is None or turn.settled:
+            if turn is None or turn.settled or turn.post_llm_received:
                 return "unmatched", None
             self._bind_session(turn, session_id, hermes_turn_id)
+            turn.webhook_correlated = True
             turn.last_activity_at = ts
             return "correlated", turn
 
@@ -862,8 +915,9 @@ class TurnUsageCorrelator:
             session_id = str(payload.get("session_id") or "").strip()
             hermes_turn_id = str(extra.get("turn_id") or "").strip()
             turn = self._lookup_turn_by_ids(session_id, hermes_turn_id)
-            if turn is None or turn.settled:
+            if turn is None or turn.settled or turn.post_llm_received:
                 return "unmatched", None
+            turn.webhook_correlated = True
             req_id = str(extra.get("api_request_id") or "").strip()
             if req_id:
                 if req_id in turn.api_request_ids:
@@ -890,11 +944,12 @@ class TurnUsageCorrelator:
             session_id = str(payload.get("session_id") or "").strip()
             hermes_turn_id = str(extra.get("turn_id") or "").strip()
             turn = self._lookup_turn_by_ids(session_id, hermes_turn_id)
-            if turn is None or turn.settled:
+            if turn is None or turn.settled or turn.post_llm_received:
                 return "unmatched", None
             model = str(extra.get("model") or "").strip()
             if model and not turn.model:
                 turn.model = model
+            turn.post_llm_received = True
             turn.last_activity_at = ts
             return "settle_now", turn
 

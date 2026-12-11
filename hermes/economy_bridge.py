@@ -33,9 +33,13 @@ log = logging.getLogger("red.nedyar.hermes.economy")
 
 _FALLBACK_DELAY_NO_WEBHOOKS_S = 3.0
 _FALLBACK_DELAY_WITH_WEBHOOKS_S = 8.0
-_EXACT_IDLE_SAFETY_DELAY_S = 15.0
+_IN_FLIGHT_ESTIMATE_SAFETY_DELAY_S = 180.0
+_EXACT_IDLE_SAFETY_DELAY_S = 600.0
+_POST_LLM_DELIVERY_GRACE_S = 2.5
+_POST_LLM_CHUNK_GRACE_S = 1.0
+_POST_COMPLETE_WEBHOOK_GRACE_S = 3.0
 _POST_LLM_FALLBACK_DELAY_S = 0.5
-_TURN_PRUNE_AGE_S = 300.0
+_TURN_PRUNE_AGE_S = 1800.0
 
 
 class EconomyBridge:
@@ -50,6 +54,7 @@ class EconomyBridge:
         get_dm_economy_policy: Callable[[], EconomyPolicy],
         get_webhook_event_count: Callable[[], int],
         bank_module: Any = None,
+        post_llm_grace_seconds: float = _POST_LLM_DELIVERY_GRACE_S,
     ) -> None:
         self.bot = bot
         self.config = config
@@ -57,6 +62,7 @@ class EconomyBridge:
         self._get_dm_economy_policy = get_dm_economy_policy
         self._get_webhook_event_count = get_webhook_event_count
         self._bank = bank_module if bank_module is not None else bank
+        self._post_llm_grace_seconds = max(0.0, float(post_llm_grace_seconds))
 
         self.correlator = TurnUsageCorrelator()
         self.receipt_store = ReceiptStore()
@@ -238,18 +244,64 @@ class EconomyBridge:
         metadata: dict[str, Any],
         result: dict[str, Any],
     ) -> None:
-        """Record an outbound Discord delivery from ``DiscordBridge`` and schedule fallback billing."""
+        """Record an outbound Discord delivery or lifecycle frame and update settlement timers."""
         turn = self.correlator.record_outbound(chat_id, op, content, metadata, result)
         if turn is None or turn.settled:
             return
 
         mode = turn.policy.usage_mode
-        if mode == "estimate_only":
-            self._schedule_settle(turn.local_turn_id, _FALLBACK_DELAY_NO_WEBHOOKS_S)
+
+        if op == "react":
+            if turn.relay_completed:
+                if turn.post_llm_received:
+                    if turn.received_exact_usage or mode != "webhook_only":
+                        self._schedule_settle(turn.local_turn_id, 0.0)
+                elif turn.webhook_correlated or turn.received_exact_usage:
+                    self._schedule_settle(turn.local_turn_id, _POST_COMPLETE_WEBHOOK_GRACE_S)
+                elif mode == "estimate_only" or (mode == "auto" and self._get_webhook_event_count() == 0):
+                    self._schedule_settle(turn.local_turn_id, _POST_LLM_FALLBACK_DELAY_S)
+                elif mode == "auto":
+                    self._schedule_settle(turn.local_turn_id, _POST_COMPLETE_WEBHOOK_GRACE_S)
+            elif turn.processing_started and (turn.webhook_correlated or turn.received_exact_usage):
+                self._schedule_settle(turn.local_turn_id, _EXACT_IDLE_SAFETY_DELAY_S)
             return
+
+        if op == "typing":
+            if (
+                not turn.post_llm_received
+                and not turn.relay_completed
+                and turn.local_turn_id in self._settle_tasks
+            ):
+                if turn.webhook_correlated or turn.received_exact_usage:
+                    self._schedule_settle(turn.local_turn_id, _EXACT_IDLE_SAFETY_DELAY_S)
+                elif mode != "webhook_only":
+                    self._schedule_settle(turn.local_turn_id, _IN_FLIGHT_ESTIMATE_SAFETY_DELAY_S)
+            return
+
+        if op not in ("send", "edit", "send_media"):
+            return
+
+        if turn.post_llm_received:
+            if turn.received_exact_usage or mode != "webhook_only":
+                self._schedule_settle(
+                    turn.local_turn_id,
+                    min(_POST_LLM_CHUNK_GRACE_S, self._post_llm_grace_seconds),
+                )
+            return
+
+        if turn.webhook_correlated or turn.received_exact_usage:
+            self._schedule_settle(turn.local_turn_id, _EXACT_IDLE_SAFETY_DELAY_S)
+            return
+
+        in_flight = turn.processing_started and not turn.relay_completed
+        if mode == "estimate_only":
+            delay = _IN_FLIGHT_ESTIMATE_SAFETY_DELAY_S if in_flight else _FALLBACK_DELAY_NO_WEBHOOKS_S
+            self._schedule_settle(turn.local_turn_id, delay)
+            return
+
         if mode == "auto":
-            if turn.received_exact_usage:
-                delay = _EXACT_IDLE_SAFETY_DELAY_S
+            if in_flight:
+                delay = _IN_FLIGHT_ESTIMATE_SAFETY_DELAY_S
             elif self._get_webhook_event_count() > 0:
                 delay = _FALLBACK_DELAY_WITH_WEBHOOKS_S
             else:
@@ -262,14 +314,19 @@ class EconomyBridge:
         if turn is None:
             return {"ok": True, "action": action}
 
-        if action == "usage_recorded":
+        if action in ("correlated", "usage_recorded"):
             self._schedule_settle(turn.local_turn_id, _EXACT_IDLE_SAFETY_DELAY_S)
         elif action == "settle_now":
             if turn.received_exact_usage:
-                self._cancel_timer(turn.local_turn_id)
-                self._schedule_settle(turn.local_turn_id, 0.0)
+                delay = 0.0 if (turn.relay_completed or not turn.processing_started) else self._post_llm_grace_seconds
+                self._schedule_settle(turn.local_turn_id, delay)
             elif turn.policy.usage_mode != "webhook_only":
-                self._schedule_settle(turn.local_turn_id, _POST_LLM_FALLBACK_DELAY_S)
+                delay = (
+                    _POST_LLM_FALLBACK_DELAY_S
+                    if (turn.relay_completed or not turn.processing_started)
+                    else self._post_llm_grace_seconds
+                )
+                self._schedule_settle(turn.local_turn_id, delay)
 
         return {"ok": True, "action": action, "turn_id": turn.local_turn_id}
 

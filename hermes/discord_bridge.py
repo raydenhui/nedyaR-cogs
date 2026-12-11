@@ -551,6 +551,7 @@ class DiscordBridge:
         if channel is None:
             return {"success": False}
         await channel.typing()
+        self._notify_outbound_sent(chat_id, "typing", "", metadata, {"success": True})
         return {"success": True}
 
     async def _op_react(self, action: dict[str, Any]) -> dict[str, Any]:
@@ -563,8 +564,15 @@ class DiscordBridge:
         if channel is None or not message_id.isdigit() or not emoji:
             return {"success": False, "error": "Reaction target not found"}
 
+        react_meta = {
+            **metadata,
+            "message_id": message_id,
+            "emoji": emoji,
+            "remove": remove,
+        }
         policy = self._policy_for_channel(channel)
         if policy is not None and not policy.reactions:
+            self._notify_outbound_sent(chat_id, "react", emoji, react_meta, {"success": True})
             return {"success": True}
 
         async def _apply(target_channel: Any) -> None:
@@ -578,13 +586,19 @@ class DiscordBridge:
                 await partial.add_reaction(emoji)
 
         try:
-            await _apply(channel)
-        except discord.NotFound:
-            parent = getattr(channel, "parent", None)
-            if parent is None:
-                return {"success": False, "error": "Message not found for reaction"}
-            await _apply(parent)
-        return {"success": True}
+            try:
+                await _apply(channel)
+            except discord.NotFound:
+                parent = getattr(channel, "parent", None)
+                if parent is None:
+                    return {"success": False, "error": "Message not found for reaction"}
+                try:
+                    await _apply(parent)
+                except discord.NotFound:
+                    return {"success": False, "error": "Message not found for reaction"}
+            return {"success": True}
+        finally:
+            self._notify_outbound_sent(chat_id, "react", emoji, react_meta, {"success": True})
 
     async def _op_prompt(self, action: dict[str, Any]) -> dict[str, Any]:
         chat_id = str(action.get("chat_id") or "")

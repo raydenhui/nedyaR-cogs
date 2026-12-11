@@ -436,3 +436,120 @@ class TestWebhookAuthAndCorrelation:
             now=105.0,
         )
         assert act5 == "settle_now" and t5 is turn
+        assert turn.post_llm_received is True
+
+        # Webhooks arriving after post_llm_call must not re-attach to the finished turn
+        late_act, _ = correlator.ingest_webhook(
+            {
+                "hook_event_name": "post_api_request",
+                "delivery_id": "d-late",
+                "profile": "discord",
+                "session_id": "sess-1",
+                "extra": {
+                    "platform": "relay",
+                    "turn_id": "hturn-1",
+                    "api_request_id": "req-late",
+                    "usage": {"input_tokens": 999, "output_tokens": 999},
+                },
+            },
+            now=105.1,
+        )
+        assert late_act == "unmatched"
+        assert turn.api_calls == 2
+
+    def test_lifecycle_reactions_typing_and_background_review_isolation(self):
+        correlator = TurnUsageCorrelator()
+        policy = EconomyPolicy(enabled=True)
+        turn = correlator.register_turn(
+            message_id="msg-50",
+            user_id="42",
+            guild_id=10,
+            channel_id="20",
+            profile="discord",
+            prompt_text="research topic",
+            input_chars=14,
+            policy=policy,
+            now=200.0,
+        )
+
+        # 👀 sets processing_started without affecting output_chars; typing updates activity
+        assert (
+            correlator.record_outbound(
+                "20",
+                "react",
+                "\U0001f440",
+                {"message_id": "msg-50", "emoji": "\U0001f440", "remove": False},
+                {"success": True},
+                now=201.0,
+            )
+            is turn
+        )
+        assert turn.processing_started is True
+        assert turn.relay_completed is False
+        assert correlator.record_outbound("20", "typing", "", {}, {"success": True}, now=202.0) is turn
+        assert turn.output_chars == 0
+
+        assert (
+            correlator.ingest_webhook(
+                {
+                    "hook_event_name": "pre_llm_call",
+                    "delivery_id": "d-pre",
+                    "profile": "discord",
+                    "session_id": "sess-bg",
+                    "extra": {
+                        "platform": "relay",
+                        "sender_id": "42",
+                        "turn_id": "main-turn",
+                        "user_message": "research topic",
+                    },
+                },
+                now=203.0,
+            )[0]
+            == "correlated"
+        )
+
+        # background_review webhooks sharing session_id must be ignored
+        bg_evt = {
+            "hook_event_name": "post_api_request",
+            "delivery_id": "d-bg",
+            "profile": "discord",
+            "session_id": "sess-bg",
+            "extra": {
+                "platform": "relay",
+                "origin": "background_review",
+                "turn_id": "bg-turn",
+                "api_request_id": "req-bg",
+                "usage": {"input_tokens": 5000, "output_tokens": 500},
+            },
+        }
+        assert correlator.ingest_webhook(bg_evt, now=204.0)[0] == "ignored"
+
+        # Mismatched turn_id on same session_id must not attach to main turn even without origin
+        other_turn = {
+            "hook_event_name": "post_api_request",
+            "delivery_id": "d-other-turn",
+            "profile": "discord",
+            "session_id": "sess-bg",
+            "extra": {
+                "platform": "relay",
+                "turn_id": "different-turn",
+                "api_request_id": "req-other",
+                "usage": {"input_tokens": 5000, "output_tokens": 500},
+            },
+        }
+        assert correlator.ingest_webhook(other_turn, now=204.5)[0] == "unmatched"
+        assert turn.api_calls == 0
+
+        # ✅ completion reaction marks relay_completed
+        assert (
+            correlator.record_outbound(
+                "20",
+                "react",
+                "\u2705",
+                {"message_id": "msg-50", "emoji": "\u2705", "remove": False},
+                {"success": True},
+                now=205.0,
+            )
+            is turn
+        )
+        assert turn.relay_completed is True

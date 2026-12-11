@@ -178,7 +178,14 @@ class _FakeMember:
         return types.SimpleNamespace(id=7000 + len(self.dm_sent))
 
 
-def _make_world(policy: EconomyPolicy, *, global_bank: bool = False, balance: int = 100, dm_policy=None):
+def _make_world(
+    policy: EconomyPolicy,
+    *,
+    global_bank: bool = False,
+    balance: int = 100,
+    dm_policy=None,
+    post_llm_grace_seconds: float | None = None,
+):
     guild = types.SimpleNamespace(id=1, name="Test Guild")
     channel = _FakeChannel(100, guild=guild)
     member = _FakeMember(42, guild=guild)
@@ -196,6 +203,9 @@ def _make_world(policy: EconomyPolicy, *, global_bank: bool = False, balance: in
     )
     config = _FakeConfig()
     webhook_counter = {"count": 0}
+    kwargs = {}
+    if post_llm_grace_seconds is not None:
+        kwargs["post_llm_grace_seconds"] = post_llm_grace_seconds
     bridge = EconomyBridge(
         bot=bot,
         config=config,
@@ -203,6 +213,7 @@ def _make_world(policy: EconomyPolicy, *, global_bank: bool = False, balance: in
         get_dm_economy_policy=lambda: dm_policy or EconomyPolicy(),
         get_webhook_event_count=lambda: webhook_counter["count"],
         bank_module=bank,
+        **kwargs,
     )
     return bot, guild, channel, member, bank, config, webhook_counter, bridge
 
@@ -737,3 +748,242 @@ class TestEconomyBridge:
             assert "current balance" not in msg2.replies[0]["content"]
             assert "10 credits" not in msg2.replies[0]["content"]
             await econ_bridge.close()
+
+    @pytest.mark.asyncio
+    async def test_multi_step_agent_turn_accumulates_all_api_calls_and_waits_for_completion(self):
+        policy = EconomyPolicy(
+            enabled=True,
+            base_cost=0,
+            credits_per_1k_input=10.0,
+            credits_per_1k_output=10.0,
+            credits_per_1k_cache_read=0.0,
+            min_charge=1,
+            notify_mode="button",
+            usage_mode="auto",
+        )
+        _bot, _guild, channel, member, bank, config, wc, bridge = _make_world(
+            policy,
+            balance=1000,
+            post_llm_grace_seconds=0.5,
+        )
+        wc["count"] = 1
+        msg = _FakeMessage(950, member, channel, "run multi-step research")
+        turn = bridge.register_turn(
+            message_id=950,
+            user_id=42,
+            guild_id=1,
+            channel_id=100,
+            profile="discord",
+            prompt_text="run multi-step research",
+            input_chars=23,
+            policy=policy,
+            message_obj=msg,
+            user_obj=member,
+        )
+
+        # 👀 in-progress reaction starts the Relay turn
+        bridge.on_outbound_sent(
+            "100",
+            "react",
+            "\U0001f440",
+            {"message_id": "950", "emoji": "\U0001f440", "remove": False},
+            {"success": True},
+        )
+        await bridge.handle_usage_webhook(
+            {
+                "hook_event_name": "pre_llm_call",
+                "delivery_id": "ms-1",
+                "profile": "discord",
+                "session_id": "sess-ms",
+                "extra": {
+                    "platform": "relay",
+                    "sender_id": "42",
+                    "turn_id": "ht-ms",
+                    "user_message": "run multi-step research",
+                },
+            }
+        )
+        # First API call (tool selection)
+        await bridge.handle_usage_webhook(
+            {
+                "hook_event_name": "post_api_request",
+                "delivery_id": "ms-2",
+                "profile": "discord",
+                "session_id": "sess-ms",
+                "extra": {
+                    "platform": "relay",
+                    "turn_id": "ht-ms",
+                    "api_request_id": "req-1",
+                    "usage": {"input_tokens": 1000, "output_tokens": 200},
+                },
+            }
+        )
+        # Mid-turn typing and progress updates must not settle early
+        bridge.on_outbound_sent("100", "typing", "", {}, {"success": True})
+        bridge.on_outbound_sent(
+            "100",
+            "send",
+            "Searching web...",
+            {"reply_to_message_id": "950"},
+            {"success": True, "message_id": "bot-prog"},
+        )
+        await asyncio.sleep(0.05)
+        assert turn.settled is False
+        assert channel.sent == []
+
+        # Second and third API calls
+        await bridge.handle_usage_webhook(
+            {
+                "hook_event_name": "post_api_request",
+                "delivery_id": "ms-3",
+                "profile": "discord",
+                "session_id": "sess-ms",
+                "extra": {
+                    "platform": "relay",
+                    "turn_id": "ht-ms",
+                    "api_request_id": "req-2",
+                    "usage": {"input_tokens": 1500, "output_tokens": 300},
+                },
+            }
+        )
+        await bridge.handle_usage_webhook(
+            {
+                "hook_event_name": "post_api_request",
+                "delivery_id": "ms-4",
+                "profile": "discord",
+                "session_id": "sess-ms",
+                "extra": {
+                    "platform": "relay",
+                    "turn_id": "ht-ms",
+                    "api_request_id": "req-3",
+                    "usage": {"input_tokens": 2000, "output_tokens": 1000},
+                },
+            }
+        )
+        assert turn.settled is False
+
+        # post_llm_call arrives slightly before Discord finishes delivering final reply + ✅
+        await bridge.handle_usage_webhook(
+            {
+                "hook_event_name": "post_llm_call",
+                "delivery_id": "ms-5",
+                "profile": "discord",
+                "session_id": "sess-ms",
+                "extra": {"platform": "relay", "turn_id": "ht-ms"},
+            }
+        )
+        await asyncio.sleep(0.05)
+        assert turn.settled is False
+        assert channel.sent == []
+
+        # Background review spawned right after post_llm_call on same session must be ignored
+        bg_res = await bridge.handle_usage_webhook(
+            {
+                "hook_event_name": "post_api_request",
+                "delivery_id": "ms-bg",
+                "profile": "discord",
+                "session_id": "sess-ms",
+                "extra": {
+                    "platform": "relay",
+                    "origin": "background_review",
+                    "turn_id": "ht-bg",
+                    "api_request_id": "req-bg",
+                    "usage": {"input_tokens": 50000, "output_tokens": 5000},
+                },
+            }
+        )
+        assert bg_res["action"] == "ignored"
+
+        # Final answer chunks delivered, followed by ✅ completion reaction -> immediate settle
+        bridge.on_outbound_sent(
+            "100",
+            "send",
+            "Final multi-part synthesis",
+            {"reply_to_message_id": "950"},
+            {"success": True, "message_id": "bot-final"},
+        )
+        bridge.on_outbound_sent(
+            "100",
+            "react",
+            "\u2705",
+            {"message_id": "950", "emoji": "\u2705", "remove": False},
+            {"success": True},
+        )
+        await asyncio.sleep(0.05)
+
+        # Total across 3 API calls: in=4500, out=1500 -> (4500+1500)*10/1000 = 60 credits
+        assert turn.settled is True
+        assert await bank.get_balance(member) == 940
+        assert len(channel.sent) == 1
+        assert "Private receipt for <@42>" in channel.sent[0]["content"]
+        receipt = bridge.receipt_store.get(turn.local_turn_id)
+        assert receipt is not None
+        assert "Charged **60 credits**" in receipt.notice_text
+        assert "4,500 in / 1,500 out tokens" in receipt.notice_text
+        assert await config.member_from_ids(1, 42).api_calls() == 3
+        await bridge.close()
+
+    @pytest.mark.asyncio
+    async def test_estimate_only_waits_for_completion_reaction_during_multi_step_turn(self):
+        policy = EconomyPolicy(
+            enabled=True,
+            credits_per_1k_input=1000.0,
+            credits_per_1k_output=1000.0,
+            usage_mode="estimate_only",
+            notify_mode="reply",
+        )
+        _bot, _guild, channel, member, bank, _cfg, _wc, bridge = _make_world(policy, balance=100)
+        msg = _FakeMessage(960, member, channel, "abcd")  # 4 chars -> 1 input token
+        turn = bridge.register_turn(
+            message_id=960,
+            user_id=42,
+            guild_id=1,
+            channel_id=100,
+            profile="default",
+            prompt_text="abcd",
+            input_chars=4,
+            policy=policy,
+            message_obj=msg,
+            user_obj=member,
+        )
+
+        # 👀 start + mid-turn send uses long safety timeout rather than settling immediately
+        bridge.on_outbound_sent(
+            "100",
+            "react",
+            "\U0001f440",
+            {"message_id": "960", "emoji": "\U0001f440", "remove": False},
+            {"success": True},
+        )
+        bridge.on_outbound_sent(
+            "100",
+            "send",
+            "step1",
+            {"reply_to_message_id": "960"},
+            {"success": True, "message_id": "m1"},
+        )
+        await asyncio.sleep(0.05)
+        assert turn.settled is False
+
+        # Final output + ✅ triggers fast completion settlement (0.5s)
+        bridge.on_outbound_sent(
+            "100",
+            "send",
+            "efghijkl",
+            {"reply_to_message_id": "960"},
+            {"success": True, "message_id": "m2"},
+        )
+        bridge.on_outbound_sent(
+            "100",
+            "react",
+            "\u2705",
+            {"message_id": "960", "emoji": "\u2705", "remove": False},
+            {"success": True},
+        )
+        await asyncio.sleep(0.65)
+
+        assert turn.settled is True
+        # input: 4 chars -> 1 tok; output: "step1" (5 -> 2 tok? wait 5+8 chars per msg: 13 chars -> 4 tok)
+        assert await bank.get_balance(member) < 100
+        assert len(channel.sent) == 1
+        await bridge.close()
