@@ -10,6 +10,7 @@ import discord
 from redbot.core import commands
 
 from .discord_bridge import derive_thread_name
+from .economy import decode_receipt_token
 from .policy import evaluate_dm_message, evaluate_guild_message
 from .protocol import decode_prompt_token, parse_typed_command
 
@@ -197,14 +198,13 @@ class HermesListener:
         )
         if not allowed_econ:
             if refusal:
-                try:
-                    await message.reply(
-                        refusal,
-                        mention_author=False,
-                        allowed_mentions=discord.AllowedMentions.none(),
-                    )
-                except discord.HTTPException:
-                    await channel.send(refusal, allowed_mentions=discord.AllowedMentions.none())
+                await self.economy_bridge.send_guild_refusal(
+                    message=message,
+                    channel=channel,
+                    user=message.author,
+                    refusal=refusal,
+                    policy=econ_policy,
+                )
             return
 
         effective_channel: Any = channel
@@ -292,6 +292,11 @@ class HermesListener:
             return
         data = interaction.data or {}
         custom_id = str(data.get("custom_id") or "")
+        receipt_id = decode_receipt_token(custom_id)
+        if receipt_id is not None:
+            await self.economy_bridge.handle_receipt_interaction(interaction, receipt_id)
+            return
+
         decoded = decode_prompt_token(custom_id)
         if decoded is None:
             return

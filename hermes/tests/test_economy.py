@@ -5,13 +5,19 @@ import hmac
 
 from hermes.economy import (
     EconomyPolicy,
+    EconomyReceipt,
+    ReceiptStore,
     TokenUsage,
     TurnUsageCorrelator,
     calculate_usage_cost,
+    decode_receipt_token,
+    encode_receipt_token,
     estimate_tokens_from_chars,
     extract_webhook_usage,
     format_charge_notice,
+    format_insufficient_balance_notice,
     is_billable_command,
+    is_private_notify_mode,
     is_user_exempt,
     required_balance_for_turn,
     verify_webhook_signature,
@@ -99,6 +105,42 @@ class TestEconomyPolicyAndExemptions:
 
         assert required_balance_for_turn(policy) == 10
         assert required_balance_for_turn(EconomyPolicy(enabled=False, min_balance=50)) == 0
+
+    def test_private_notify_modes_and_receipt_tokens(self):
+        dm_policy = EconomyPolicy.from_mapping({"economy_notify_mode": "DM"})
+        btn_policy = EconomyPolicy.from_mapping({"economy_notify_mode": "Button"})
+        assert dm_policy.notify_mode == "dm"
+        assert btn_policy.notify_mode == "button"
+        assert is_private_notify_mode("dm") is True
+        assert is_private_notify_mode("button") is True
+        assert is_private_notify_mode("reply") is False
+        assert is_private_notify_mode("reaction") is False
+        assert is_private_notify_mode("off") is False
+
+        tok32 = encode_receipt_token("0123456789abcdef0123456789abcdef")
+        tok16 = encode_receipt_token("ABCDEF0123456789")
+        assert tok32 == "he1:0123456789abcdef0123456789abcdef"
+        assert decode_receipt_token(tok32) == "0123456789abcdef0123456789abcdef"
+        assert decode_receipt_token(tok16) == "abcdef0123456789"
+        assert decode_receipt_token("hp1:prompt1:opt1") is None
+        assert decode_receipt_token("he1:short") is None
+        assert decode_receipt_token(None) is None
+
+    def test_receipt_store_ttl_and_eviction(self):
+        store = ReceiptStore(max_items=2, ttl_seconds=60.0)
+        r1 = EconomyReceipt("0123456789abcdef", 1, 10, 20, "r1", created_at=100.0)
+        r2 = EconomyReceipt("1123456789abcdef", 1, 10, 20, "r2", created_at=110.0)
+        r3 = EconomyReceipt("2123456789abcdef", 1, 10, 20, "r3", created_at=120.0)
+
+        store.put(r1, now=100.0)
+        store.put(r2, now=110.0)
+        store.put(r3, now=120.0)
+        assert len(store) == 2
+        assert store.get(r1.receipt_id, now=120.0) is None
+        assert store.get(r2.receipt_id, now=169.0) is r2
+        # Expired at created_at + ttl (110 + 60 = 170)
+        assert store.get(r2.receipt_id, now=170.0) is None
+        assert store.get(r3.receipt_id, now=170.0) is r3
 
 
 class TestCostCalculationAndFormatting:
@@ -191,6 +233,26 @@ class TestCostCalculationAndFormatting:
         )
         assert "capped from 10" in capped
         assert "est ~400 in / 800 out" in capped
+
+        dm_notice = format_charge_notice(
+            charged=5,
+            expected=5,
+            balance=95,
+            currency="Gil",
+            usage=TokenUsage(input_tokens=100, output_tokens=200, api_calls=1),
+            subtext=False,
+            context_label="#hermes (Test Guild)",
+            context_url="https://discord.com/channels/1/2/3",
+        )
+        assert dm_notice.startswith("\U0001fa99 Charged **5 Gil**")
+        assert "-# #hermes (Test Guild) \u2022 [Jump to message](https://discord.com/channels/1/2/3)" in dm_notice
+
+        with_bal = format_insufficient_balance_notice(required=20, currency="Gil", balance=10)
+        assert "20 Gil" in with_bal and "10 Gil" in with_bal
+        hidden_bal = format_insufficient_balance_notice(required=20, currency="Gil", balance=None)
+        assert "20 Gil" in hidden_bal
+        assert "current balance" not in hidden_bal
+        assert "10" not in hidden_bal
 
 
 class TestWebhookAuthAndCorrelation:
@@ -374,3 +436,120 @@ class TestWebhookAuthAndCorrelation:
             now=105.0,
         )
         assert act5 == "settle_now" and t5 is turn
+        assert turn.post_llm_received is True
+
+        # Webhooks arriving after post_llm_call must not re-attach to the finished turn
+        late_act, _ = correlator.ingest_webhook(
+            {
+                "hook_event_name": "post_api_request",
+                "delivery_id": "d-late",
+                "profile": "discord",
+                "session_id": "sess-1",
+                "extra": {
+                    "platform": "relay",
+                    "turn_id": "hturn-1",
+                    "api_request_id": "req-late",
+                    "usage": {"input_tokens": 999, "output_tokens": 999},
+                },
+            },
+            now=105.1,
+        )
+        assert late_act == "unmatched"
+        assert turn.api_calls == 2
+
+    def test_lifecycle_reactions_typing_and_background_review_isolation(self):
+        correlator = TurnUsageCorrelator()
+        policy = EconomyPolicy(enabled=True)
+        turn = correlator.register_turn(
+            message_id="msg-50",
+            user_id="42",
+            guild_id=10,
+            channel_id="20",
+            profile="discord",
+            prompt_text="research topic",
+            input_chars=14,
+            policy=policy,
+            now=200.0,
+        )
+
+        # 👀 sets processing_started without affecting output_chars; typing updates activity
+        assert (
+            correlator.record_outbound(
+                "20",
+                "react",
+                "\U0001f440",
+                {"message_id": "msg-50", "emoji": "\U0001f440", "remove": False},
+                {"success": True},
+                now=201.0,
+            )
+            is turn
+        )
+        assert turn.processing_started is True
+        assert turn.relay_completed is False
+        assert correlator.record_outbound("20", "typing", "", {}, {"success": True}, now=202.0) is turn
+        assert turn.output_chars == 0
+
+        assert (
+            correlator.ingest_webhook(
+                {
+                    "hook_event_name": "pre_llm_call",
+                    "delivery_id": "d-pre",
+                    "profile": "discord",
+                    "session_id": "sess-bg",
+                    "extra": {
+                        "platform": "relay",
+                        "sender_id": "42",
+                        "turn_id": "main-turn",
+                        "user_message": "research topic",
+                    },
+                },
+                now=203.0,
+            )[0]
+            == "correlated"
+        )
+
+        # background_review webhooks sharing session_id must be ignored
+        bg_evt = {
+            "hook_event_name": "post_api_request",
+            "delivery_id": "d-bg",
+            "profile": "discord",
+            "session_id": "sess-bg",
+            "extra": {
+                "platform": "relay",
+                "origin": "background_review",
+                "turn_id": "bg-turn",
+                "api_request_id": "req-bg",
+                "usage": {"input_tokens": 5000, "output_tokens": 500},
+            },
+        }
+        assert correlator.ingest_webhook(bg_evt, now=204.0)[0] == "ignored"
+
+        # Mismatched turn_id on same session_id must not attach to main turn even without origin
+        other_turn = {
+            "hook_event_name": "post_api_request",
+            "delivery_id": "d-other-turn",
+            "profile": "discord",
+            "session_id": "sess-bg",
+            "extra": {
+                "platform": "relay",
+                "turn_id": "different-turn",
+                "api_request_id": "req-other",
+                "usage": {"input_tokens": 5000, "output_tokens": 500},
+            },
+        }
+        assert correlator.ingest_webhook(other_turn, now=204.5)[0] == "unmatched"
+        assert turn.api_calls == 0
+
+        # ✅ completion reaction marks relay_completed
+        assert (
+            correlator.record_outbound(
+                "20",
+                "react",
+                "\u2705",
+                {"message_id": "msg-50", "emoji": "\u2705", "remove": False},
+                {"success": True},
+                now=205.0,
+            )
+            is turn
+        )
+        assert turn.relay_completed is True
