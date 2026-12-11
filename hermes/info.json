@@ -2,6 +2,7 @@
     "author": [
         "nedyaR"
     ],
+    "min_bot_version": "3.5.0",
     "install_msg": "Thanks for installing Hermes.\n\nThe bot owner must configure the Relay connector first:\n[p]hermes relay secret\n(DMs the generated GATEWAY_RELAY_* settings for your Hermes .env file)\nIf Redbot runs inside Docker and Hermes runs on the host, set:\n[p]hermes relay host 0.0.0.0\n\nThen an admin can add a channel with [p]hermes channel add #channel, allow users/roles with [p]hermes allow user|role|all, and enable the cog with [p]hermes toggle.\nRun [p]slash enablecog hermes and [p]slash sync to expose /hermes slash commands.",
     "name": "Hermes",
     "short": "Native Hermes Agent Discord Relay connector embedded inside Redbot.",

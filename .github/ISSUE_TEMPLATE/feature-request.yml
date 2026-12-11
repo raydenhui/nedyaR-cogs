@@ -1,0 +1,36 @@
+name: Feature request
+description: Suggest a new feature, cog improvement, or workflow change
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: cog
+    attributes:
+      label: Cog / Area
+      options:
+        - "hermes"
+        - "fcfinance"
+        - "New cog"
+        - "Repo / CI / Scripts"
+        - "Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to see?
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Why is this useful?
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context or examples (optional)

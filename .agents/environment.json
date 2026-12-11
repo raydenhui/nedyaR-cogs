@@ -1,0 +1,3 @@
+{
+  "install": "set -euo pipefail; if command -v python3 >/dev/null 2>&1 && python3 -c 'import pytest, redbot' >/dev/null 2>&1; then echo 'Local Python Redbot + pytest environment ready.'; elif command -v docker >/dev/null 2>&1 && docker image inspect redbot-redbot >/dev/null 2>&1; then mkdir -p .cache/py311-test-deps; docker run --rm -u \"$(id -u):$(id -g)\" -e HOME=/tmp -v \"$PWD:/work\" -w /work redbot-redbot python3 -m pip install --quiet --no-cache-dir --target /work/.cache/py311-test-deps pytest pytest-asyncio cryptography; else echo 'Warning: neither local redbot+pytest nor redbot-redbot Docker image was found.' >&2; fi"
+}

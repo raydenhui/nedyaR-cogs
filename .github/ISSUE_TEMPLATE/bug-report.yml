@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a bug, crash, or unexpected behavior in a cog
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: cog
+    attributes:
+      label: Cog / Area
+      options:
+        - "hermes"
+        - "fcfinance"
+        - "Repo / CI / Scripts"
+        - "Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened & steps to reproduce
+      description: Describe the issue and the steps or Discord commands that triggered it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Red-DiscordBot version, Python version, OS/Docker setup, and Hermes version (if applicable).
+      placeholder: "e.g. Red 3.5.24 (Docker), Python 3.11, hermes-agent main"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error output (optional)
+      description: >
+        Paste relevant log lines or tracebacks. Always redact Discord bot tokens,
+        GATEWAY_RELAY_SECRET, REDBOT_MCP_SECRET, Economy webhook secrets, and Google
+        Service Account JSON keys before posting.

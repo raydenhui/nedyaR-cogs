@@ -1,0 +1,224 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache pip downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py311-pip-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: ${{ runner.os }}-py311-pip-
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install Red-DiscordBot cryptography pytest pytest-asyncio
+
+      - name: Compile-check Python syntax
+        run: python -m compileall -q hermes fcfinance
+
+      - name: Validate info.json manifests
+        run: |
+          python - <<'EOF'
+          import json
+          from pathlib import Path
+
+          def require_non_empty_str(data: dict, key: str, source: Path) -> None:
+              val = data.get(key)
+              if not isinstance(val, str) or not val.strip():
+                  raise SystemExit(f"{source}: '{key}' must be a non-empty string")
+
+          def require_str_list(data: dict, key: str, source: Path, *, allow_empty: bool = False) -> None:
+              val = data.get(key)
+              if not isinstance(val, list) or (not allow_empty and not val):
+                  raise SystemExit(f"{source}: '{key}' must be a list of strings")
+              for item in val:
+                  if not isinstance(item, str) or (not allow_empty and not item.strip()):
+                      raise SystemExit(f"{source}: '{key}' contains invalid string entry {item!r}")
+
+          root_manifest = Path("info.json")
+          if not root_manifest.is_file():
+              raise SystemExit("Root info.json is missing")
+          root_data = json.loads(root_manifest.read_text(encoding="utf-8"))
+          if not isinstance(root_data, dict):
+              raise SystemExit("info.json: root must be a JSON object")
+          require_str_list(root_data, "author", root_manifest)
+          for key in ("name", "short", "description", "install_msg"):
+              require_non_empty_str(root_data, key, root_manifest)
+          if "tags" in root_data:
+              require_str_list(root_data, "tags", root_manifest, allow_empty=True)
+
+          cog_manifests = sorted(
+              p / "info.json"
+              for p in Path(".").iterdir()
+              if p.is_dir() and not p.name.startswith(".") and (p / "info.json").is_file()
+          )
+          found_cogs = {p.parent.name for p in cog_manifests}
+          expected_cogs = {"hermes", "fcfinance"}
+          if not expected_cogs.issubset(found_cogs):
+              raise SystemExit(f"Expected cogs {sorted(expected_cogs)}, found {sorted(found_cogs)}")
+
+          for manifest in cog_manifests:
+              data = json.loads(manifest.read_text(encoding="utf-8"))
+              if not isinstance(data, dict):
+                  raise SystemExit(f"{manifest}: root must be a JSON object")
+              require_str_list(data, "author", manifest)
+              for key in (
+                  "name",
+                  "short",
+                  "description",
+                  "install_msg",
+                  "min_bot_version",
+                  "end_user_data_statement",
+              ):
+                  require_non_empty_str(data, key, manifest)
+              require_str_list(data, "requirements", manifest, allow_empty=True)
+              require_str_list(data, "tags", manifest)
+
+              if manifest.parent.name == "hermes" and data["requirements"] != []:
+                  raise SystemExit(
+                      f"{manifest}: 'requirements' must stay [] (found {data['requirements']!r})"
+                  )
+
+          print(f"Validated root info.json and {len(cog_manifests)} cog manifests: {sorted(found_cogs)}")
+          EOF
+
+      - name: Validate pure-module import boundary
+        run: |
+          python - <<'EOF'
+          import importlib
+          import importlib.abc
+          import sys
+          import types
+          from pathlib import Path
+
+          class _BlockDiscordRedbotFinder(importlib.abc.MetaPathFinder):
+              def find_spec(self, fullname: str, path=None, target=None):
+                  if (
+                      fullname == "discord"
+                      or fullname.startswith("discord.")
+                      or fullname == "redbot"
+                      or fullname.startswith("redbot.")
+                  ):
+                      raise ModuleNotFoundError(
+                          f"Blocked forbidden import in pure module: {fullname}"
+                      )
+                  return None
+
+          for mod_name in list(sys.modules):
+              if (
+                  mod_name == "discord"
+                  or mod_name.startswith("discord.")
+                  or mod_name == "redbot"
+                  or mod_name.startswith("redbot.")
+              ):
+                  sys.modules.pop(mod_name, None)
+
+          sys.path.insert(0, str(Path(".").resolve()))
+          sys.meta_path.insert(0, _BlockDiscordRedbotFinder())
+
+          # Stub bare package entries because __init__.py imports Redbot's setup types.
+          for pkg_name in ("hermes", "fcfinance"):
+              pkg = types.ModuleType(pkg_name)
+              pkg.__path__ = [str(Path(pkg_name).resolve())]
+              pkg.__package__ = pkg_name
+              sys.modules[pkg_name] = pkg
+
+          pure_modules = (
+              "hermes.auth",
+              "hermes.protocol",
+              "hermes.media_store",
+              "hermes.policy",
+              "hermes.economy",
+              "hermes.mcp_policy",
+              "hermes.mcp_protocol",
+              "hermes.relay_server",
+              "fcfinance.models",
+              "fcfinance.auth",
+              "fcfinance.api",
+              "fcfinance.formatting",
+              "fcfinance.poller",
+          )
+          for mod_name in pure_modules:
+              importlib.import_module(mod_name)
+
+          print(f"Verified {len(pure_modules)} pure modules import without discord or redbot.")
+          EOF
+
+      - name: Test
+        run: |
+          shopt -s nullglob
+          test_dirs=(*/tests)
+          if [[ ${#test_dirs[@]} -eq 0 ]]; then
+            echo "No cog test directories found." >&2
+            exit 1
+          fi
+          PYTHONPATH=. python -m pytest --import-mode=importlib "${test_dirs[@]}" -v --junitxml=test-results/junit.xml
+
+      - name: Check the test count did not drop
+        # A green run proves the tests that ran passed. It does not prove any ran. This
+        # counts executed results and fails when fewer tests ran than the floor, so a pull
+        # request that deletes or silently skips tests cannot pass on a smaller suite.
+        # Raise the floor when tests are added.
+        env:
+          MINIMUM_VALIDATION_TESTS: "148"
+        run: |
+          python - <<'EOF'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          report = Path("test-results/junit.xml")
+          if not report.is_file():
+              raise SystemExit("JUnit XML report test-results/junit.xml was not generated.")
+
+          root = ET.parse(report).getroot()
+          suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+          if not suites:
+              raise SystemExit("No <testsuite> elements found in test-results/junit.xml.")
+
+          total = sum(int(s.attrib.get("tests", 0)) for s in suites)
+          skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+          failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+          errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+          executed = total - skipped
+          floor = int(os.environ["MINIMUM_VALIDATION_TESTS"])
+
+          print(f"Tests executed: {executed} (total={total}, skipped={skipped}, floor={floor})")
+          if failures > 0 or errors > 0:
+              raise SystemExit(f"Test failures detected: failures={failures}, errors={errors}")
+          if executed < floor:
+              raise SystemExit(
+                  f"Only {executed} tests executed, below the floor of {floor}. "
+                  "A test was deleted or skipped. Raise the floor when tests are added."
+              )
+          EOF
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: test-results/**
+          if-no-files-found: ignore
+          retention-days: 14

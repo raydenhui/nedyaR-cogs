@@ -45,6 +45,16 @@ When a local `hermes-agent` checkout is available, pass `--hermes-repo <path>` t
 
 Both cross-repo test files skip cleanly when `HERMES_AGENT_PATH` is unset, so standard CI and contributors without a local `hermes-agent` checkout stay green.
 
+## Continuous Integration
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request on `ubuntu-latest` with Python 3.11 and `Red-DiscordBot`:
+
+1. Compile-checks Python sources under `hermes/` and `fcfinance/` with `python -m compileall`.
+2. Validates root `info.json` and every `<cog>/info.json` manifest (including `hermes/info.json` `"requirements": []`).
+3. Verifies pure `hermes` and `fcfinance` modules import cleanly with `discord` and `redbot` imports blocked.
+4. Runs `pytest --import-mode=importlib */tests -v --junitxml=test-results/junit.xml`.
+5. Enforces the `MINIMUM_VALIDATION_TESTS` executed-test floor against `test-results/junit.xml` and uploads the JUnit XML artifact for 14 days.
+
 ## Tier 3: Live Discord Test Checklist
 
 Changes that touch Discord listeners, slash commands, Relay framing, or `DiscordBridge` behavior require live verification in a test Discord channel before merging.
@@ -92,4 +102,37 @@ Then reload the cog in Discord (`[p]reload hermes`) and run through this checkli
 - No response: check `[p]hermes view`, `[p]hermes relay status`, and `curl http://127.0.0.1:<port>/health`.
 - `4401` disconnect loop in `gateway.log`: verify `GATEWAY_RELAY_ID`, `GATEWAY_RELAY_SECRET`, and `GATEWAY_RELAY_BOT_IDS` match Redbot's config.
 - Slash commands missing: run `[p]slash enablecog hermes` and `[p]slash sync` as bot owner.
+```
+
+### `fcfinance` Live Discord Checklist
+
+For changes to `fcfinance` commands, embeds, Google Sheets API mapping, or polling:
+
+```sh
+./scripts/deploy-dev.sh --cog fcfinance --container redbot
+```
+
+Then reload the cog in Discord (`[p]reload fcfinance`) and run through this checklist in the PR body:
+
+```markdown
+### Live Discord test (`fcfinance`)
+
+**Setup**
+- Cog deployed and loaded (`[p]load fcfinance` or `[p]reload fcfinance`).
+- Google Service Account JSON key configured via `[p]fcfinance setup serviceaccount` (in DMs).
+- Target spreadsheet linked via `[p]fcfinance config sheet <spreadsheet_id_or_url>` and verified with `[p]fcfinance setup test`.
+
+**Steps & Expected**
+1. Run query commands (`[p]fcf status`, `[p]fcf members`, `[p]fcf subs`, `[p]fcf recent`):
+   - Each returns a formatted embed matching the spreadsheet tabs without errors.
+2. Run `[p]fcf audit <gil> [notes]` as an authorized logger/admin:
+   - Updates `Overview!B58:D58` and `H58` only, reads back formula variance (`E58:G58`), and reflects match or variance color.
+3. Run `[p]fcf log deposit|income|expense|loan|repay ...`:
+   - Appends a 27-column row to `FormRecord(Current)` and posts a confirmation embed.
+4. Configure `[p]fcf config channel #channel` and `[p]fcf config poll 1`, then add a new row:
+   - Cold-start poll seeds existing entries without spamming; subsequent poll posts only the new Ledger row embed.
+
+**If it fails**
+- Authentication error: re-run `[p]fcfinance setup test` and confirm the Service Account email has **Editor** permission on the sheet.
+- Command permission error: check `[p]fcfinance config view` for the configured `logrole` or run as server Admin.
 ```
