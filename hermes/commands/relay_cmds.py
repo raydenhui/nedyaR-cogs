@@ -188,6 +188,12 @@ class RelayCommands:
             else "Single profile (default)"
         )
         embed.add_field(name="Profile Routing", value=routing_text, inline=True)
+        wh_count = srv.usage_webhook_count
+        embed.add_field(
+            name="Usage Webhooks",
+            value=f"Active ({wh_count} events)" if wh_count > 0 else "None received yet",
+            inline=True,
+        )
         await ctx.send(embed=embed)
 
     @GuildCommands.hermes_relay.command(name="env")

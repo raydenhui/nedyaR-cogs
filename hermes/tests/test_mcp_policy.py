@@ -103,6 +103,8 @@ class TestEvaluateMCPCommand:
             "hermes mcp mode all_safe",
             "hermes profile",
             "hermes profile guilddefault default",
+            "hermes economy",
+            "hermes economy toggle",
         ):
             decision = evaluate_mcp_command(sample, "Core", policy)
             assert not decision.allowed
@@ -111,6 +113,7 @@ class TestEvaluateMCPCommand:
         assert "eval" in HARD_BLOCKED_COMMANDS
         assert "hermes mcp" in HARD_BLOCKED_COMMANDS
         assert "hermes profile" in HARD_BLOCKED_COMMANDS
+        assert "hermes economy" in HARD_BLOCKED_COMMANDS
 
     def test_disabled_endpoint_or_command_mode_blocks_everything(self):
         disabled_ep = MCPPolicy(enabled=False, command_mode="all_safe")

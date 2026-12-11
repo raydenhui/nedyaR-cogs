@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..abc import CompositeMetaClass
+from .economy_cmds import EconomyCommands
 from .guild_cmds import DMCommands, GuildCommands
 from .mcp_cmds import MCPCommands
 from .profile_cmds import ProfileCommands
@@ -14,6 +15,7 @@ class HermesCommands(
     RelayCommands,
     MCPCommands,
     ProfileCommands,
+    EconomyCommands,
     GuildCommands,
     DMCommands,
     SlashCommands,

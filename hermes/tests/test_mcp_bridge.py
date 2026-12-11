@@ -457,10 +457,19 @@ class TestCogCommandBinding:
         assert "ignoreprefix" in Hermes.hermes_dm.all_commands
         bad_setting = [cmd.name for cmd in Hermes.hermes_setting.commands if "ctx" in cmd.params]
         bad_dm = [cmd.name for cmd in Hermes.hermes_dm.commands if "ctx" in cmd.params]
+        bad_economy = [cmd.name for cmd in Hermes.hermes_economy.commands if "ctx" in cmd.params]
         assert bad_setting == []
         assert bad_dm == []
+        assert bad_economy == []
+        assert len(Hermes.hermes_economy.commands) == 19
         assert list(Hermes.hermes_setting.all_commands["ignoreprefix"].params.keys()) == ["state"]
         assert list(Hermes.hermes_dm.all_commands["ignoreprefix"].params.keys()) == ["state"]
+        assert list(Hermes.hermes_economy.all_commands["rates"].params.keys()) == [
+            "input_per_1k",
+            "output_per_1k",
+            "cache_read_per_1k",
+        ]
+        assert list(Hermes.hermes_economy.all_commands["usage"].params.keys()) == ["member"]
 
 
 class TestPerGuildMCPIsolation:
