@@ -96,14 +96,35 @@ class DiscordBridge:
         bot: Any,
         media_store: MediaStore,
         get_guild_policy: Optional[Callable[[int], GuildPolicy]] = None,
+        on_outbound_sent: Optional[Callable[[str, str, str, dict[str, Any], dict[str, Any]], Any]] = None,
     ) -> None:
         self.bot = bot
         self.media_store = media_store
         self._get_guild_policy = get_guild_policy
+        self._on_outbound_sent = on_outbound_sent
         self._auto_threads: OrderedDict[str, str] = OrderedDict()
         self._bot_active_threads: OrderedDict[int, None] = OrderedDict()
         self._pending_slash_interactions: OrderedDict[str, tuple[Any, float]] = OrderedDict()
         self._http_session: Optional[aiohttp.ClientSession] = None
+
+    def _notify_outbound_sent(
+        self,
+        chat_id: str,
+        op: str,
+        content: str,
+        metadata: dict[str, Any],
+        result: dict[str, Any],
+        reply_to: Any = None,
+    ) -> None:
+        if self._on_outbound_sent is None:
+            return
+        eff_meta = dict(metadata or {})
+        if reply_to and not eff_meta.get("reply_to_message_id"):
+            eff_meta["reply_to_message_id"] = str(reply_to)
+        try:
+            self._on_outbound_sent(str(chat_id), op, content, eff_meta, result)
+        except Exception:
+            log.debug("on_outbound_sent callback failed for op=%s", op, exc_info=True)
 
     async def close(self) -> None:
         if self._http_session and not self._http_session.closed:
@@ -486,11 +507,13 @@ class DiscordBridge:
         if isinstance(channel, discord.Thread) or getattr(channel, "parent_id", None) is not None:
             self.mark_bot_active_thread(channel.id)
 
-        return {
+        result = {
             "success": True,
             "message_id": sent_ids[0],
             "continuation_message_ids": sent_ids[1:],
         }
+        self._notify_outbound_sent(chat_id, "send", content, metadata, result, reply_to=reply_to)
+        return result
 
     async def _op_edit(self, action: dict[str, Any]) -> dict[str, Any]:
         chat_id = str(action.get("chat_id") or "")
@@ -508,7 +531,9 @@ class DiscordBridge:
         allowed_mentions = _allowed_mentions_from_policy(policy)
         partial = channel.get_partial_message(int(message_id))
         await partial.edit(content=content, allowed_mentions=allowed_mentions)
-        return {"success": True, "message_id": message_id}
+        result = {"success": True, "message_id": message_id}
+        self._notify_outbound_sent(chat_id, "edit", content, metadata, result)
+        return result
 
     async def _op_delete(self, action: dict[str, Any]) -> dict[str, Any]:
         chat_id = str(action.get("chat_id") or "")
@@ -676,7 +701,9 @@ class DiscordBridge:
 
         if isinstance(channel, discord.Thread) or getattr(channel, "parent_id", None) is not None:
             self.mark_bot_active_thread(channel.id)
-        return {"success": True, "message_id": str(first_msg.id)}
+        result = {"success": True, "message_id": str(first_msg.id)}
+        self._notify_outbound_sent(chat_id, "send_media", caption, metadata, result, reply_to=reply_to)
+        return result
 
     async def _op_thread_create(self, action: dict[str, Any]) -> dict[str, Any]:
         chat_id = str(action.get("chat_id") or "")

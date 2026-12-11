@@ -13,6 +13,8 @@ from redbot.core.bot import Red
 from .abc import CompositeMetaClass
 from .commands import HermesCommands
 from .discord_bridge import DiscordBridge
+from .economy import EconomyPolicy
+from .economy_bridge import EconomyBridge
 from .listener import HermesListener
 from .mcp_bridge import RedbotMCPBridge
 from .mcp_policy import MCPPolicy
@@ -56,6 +58,21 @@ DEFAULT_GLOBAL: dict[str, object] = {
     "profile_guild_default": None,
     "profile_guilds": {},
     "profile_channels": {},
+    "dm_economy_enabled": False,
+    "dm_economy_base_cost": 0,
+    "dm_economy_credits_per_1k_input": 1.0,
+    "dm_economy_credits_per_1k_output": 4.0,
+    "dm_economy_credits_per_1k_cache_read": 0.1,
+    "dm_economy_min_charge": 1,
+    "dm_economy_max_charge": 0,
+    "dm_economy_min_balance": 1,
+    "dm_economy_exempt_owners": True,
+    "dm_economy_exempt_users": [],
+    "dm_economy_charge_free_commands": False,
+    "dm_economy_notify_mode": "reply",
+    "dm_economy_rounding": "ceil",
+    "dm_economy_usage_mode": "auto",
+    "dm_economy_chars_per_token": 4.0,
 }
 
 DEFAULT_GUILD: dict[str, object] = {
@@ -92,10 +109,49 @@ DEFAULT_GUILD: dict[str, object] = {
     "mcp_default_deliver_to_channel": False,
     "mcp_allowed_actors": [],
     "mcp_command_timeout": 15.0,
+    "economy_enabled": False,
+    "economy_base_cost": 0,
+    "economy_credits_per_1k_input": 1.0,
+    "economy_credits_per_1k_output": 4.0,
+    "economy_credits_per_1k_cache_read": 0.1,
+    "economy_min_charge": 1,
+    "economy_max_charge": 0,
+    "economy_min_balance": 1,
+    "economy_exempt_owners": True,
+    "economy_exempt_users": [],
+    "economy_exempt_roles": [],
+    "economy_charge_free_commands": False,
+    "economy_notify_mode": "reply",
+    "economy_rounding": "ceil",
+    "economy_usage_mode": "auto",
+    "economy_chars_per_token": 4.0,
+    "economy_total_turns": 0,
+    "economy_total_credits": 0,
+    "economy_total_input_tokens": 0,
+    "economy_total_output_tokens": 0,
+    "economy_total_cache_read_tokens": 0,
+    "economy_total_api_calls": 0,
+}
+
+DEFAULT_MEMBER: dict[str, object] = {
+    "turns": 0,
+    "credits_spent": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_read_tokens": 0,
+    "api_calls": 0,
+    "last_charged_at": 0,
 }
 
 DEFAULT_USER: dict[str, object] = {
     "dm_enabled": False,
+    "dm_turns": 0,
+    "dm_credits_spent": 0,
+    "dm_input_tokens": 0,
+    "dm_output_tokens": 0,
+    "dm_cache_read_tokens": 0,
+    "dm_api_calls": 0,
+    "dm_last_charged_at": 0,
 }
 
 
@@ -113,22 +169,34 @@ class Hermes(
         self.config = Config.get_conf(self, identifier=8941276531, force_registration=True)
         self.config.register_global(**DEFAULT_GLOBAL)
         self.config.register_guild(**DEFAULT_GUILD)
+        self.config.register_member(**DEFAULT_MEMBER)
         self.config.register_user(**DEFAULT_USER)
 
         self._guild_policies: dict[int, GuildPolicy] = {}
         self._guild_mcp_policies: dict[int, MCPPolicy] = {}
+        self._guild_economy_policies: dict[int, EconomyPolicy] = {}
+        self._dm_economy_policy = EconomyPolicy()
         self._mcp_policy = MCPPolicy()
         self._profile_policy = ProfileRoutingPolicy()
         self._seen_message_ids: OrderedDict[int, None] = OrderedDict()
         self.media_store = MediaStore()
+        self.economy_bridge = EconomyBridge(
+            bot=bot,
+            config=self.config,
+            get_guild_economy_policy=self.get_guild_economy_policy,
+            get_dm_economy_policy=self.get_dm_economy_policy,
+            get_webhook_event_count=lambda: self.relay_server.usage_webhook_count,
+        )
         self.bridge = DiscordBridge(
             bot=bot,
             media_store=self.media_store,
             get_guild_policy=self.get_guild_policy,
+            on_outbound_sent=self.economy_bridge.on_outbound_sent,
         )
         self.relay_server = RelayServer(
             media_store=self.media_store,
             on_outbound=self.bridge.execute_outbound,
+            on_usage_webhook=self.economy_bridge.handle_usage_webhook,
         )
         self.mcp_bridge = RedbotMCPBridge(
             bot=bot,
@@ -144,8 +212,10 @@ class Hermes(
         for gid, data in all_guilds.items():
             self._guild_policies[int(gid)] = GuildPolicy.from_mapping(data)
             self._guild_mcp_policies[int(gid)] = MCPPolicy.for_guild_mapping(data)
+            self._guild_economy_policies[int(gid)] = EconomyPolicy.from_mapping(data)
         await self.refresh_mcp_policy()
         await self.refresh_profile_policy()
+        await self.refresh_dm_economy_policy()
 
         bot_id = str(self.bot.user.id) if getattr(self.bot, "user", None) else ""
         if bot_id:
@@ -165,6 +235,7 @@ class Hermes(
 
     async def cog_unload(self) -> None:
         await self.stop_relay()
+        await self.economy_bridge.close()
         await self.bridge.close()
 
     @commands.Cog.listener()
@@ -250,6 +321,53 @@ class Hermes(
         policy = ProfileRoutingPolicy.from_mapping(data)
         self._profile_policy = policy
         return policy
+
+    def get_guild_economy_policy(self, guild_id: int) -> EconomyPolicy:
+        """Return cached per-guild ``EconomyPolicy``."""
+        return self._guild_economy_policies.get(int(guild_id), EconomyPolicy())
+
+    async def refresh_guild_economy_policy(self, guild_id: int) -> EconomyPolicy:
+        """Reload per-guild ``EconomyPolicy`` from Red Config."""
+        data = await self.config.guild_from_id(guild_id).all()
+        policy = EconomyPolicy.from_mapping(data)
+        self._guild_economy_policies[int(guild_id)] = policy
+        return policy
+
+    def get_dm_economy_policy(self) -> EconomyPolicy:
+        """Return cached global DM ``EconomyPolicy``."""
+        return self._dm_economy_policy
+
+    async def refresh_dm_economy_policy(self) -> EconomyPolicy:
+        """Reload global DM ``EconomyPolicy`` from Red Config."""
+        data = await self.config.all()
+        policy = EconomyPolicy.for_dm_mapping(data)
+        self._dm_economy_policy = policy
+        return policy
+
+    async def red_delete_data_for_user(self, *, requester: str, user_id: int) -> None:
+        """Remove stored user/member statistics and explicit ID entries for ``user_id``."""
+        await self.config.user_from_id(user_id).clear()
+        all_members = await self.config.all_members()
+        for gid, members in all_members.items():
+            if user_id in members:
+                await self.config.member_from_ids(gid, user_id).clear()
+
+        for attr in ("dm_allowed_users", "mcp_allowed_actors", "dm_economy_exempt_users"):
+            items = list(await getattr(self.config, attr)() or [])
+            if user_id in items:
+                await getattr(self.config, attr).set([uid for uid in items if uid != user_id])
+
+        dm_map = dict(await self.config.profile_dm_users() or {})
+        if dm_map.pop(str(user_id), None) is not None:
+            await self.config.profile_dm_users.set(dm_map)
+
+        all_guilds = await self.config.all_guilds()
+        for gid in all_guilds:
+            gconf = self.config.guild_from_id(gid)
+            for attr in ("allowed_users", "mcp_allowed_actors", "economy_exempt_users"):
+                items = list(await getattr(gconf, attr)() or [])
+                if user_id in items:
+                    await getattr(gconf, attr).set([uid for uid in items if uid != user_id])
 
     async def resolve_profile_for_scope(
         self,

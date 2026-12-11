@@ -96,7 +96,33 @@ class HermesListener:
             log.debug("Dropping DM inbound: Relay gateway is disconnected")
             return
 
+        allowed_econ, refusal, econ_policy = await self.economy_bridge.precheck_turn(
+            user=message.author,
+            guild=None,
+            is_owner=is_owner,
+            role_ids=(),
+            is_command=decision.is_command,
+            command_text=decision.cleaned_text,
+        )
+        if not allowed_econ:
+            if refusal:
+                await message.channel.send(refusal, allowed_mentions=discord.AllowedMentions.none())
+            return
+
         profile = await self.resolve_profile_for_scope(user=message.author, is_owner=is_owner)
+        if econ_policy is not None:
+            self.economy_bridge.register_turn(
+                message_id=message.id,
+                user_id=message.author.id,
+                guild_id=None,
+                channel_id=message.channel.id,
+                profile=profile,
+                prompt_text=decision.cleaned_text,
+                input_chars=len(decision.cleaned_text or ""),
+                policy=econ_policy,
+                message_obj=message,
+                user_obj=message.author,
+            )
         event = self.bridge.build_message_event(
             message,
             cleaned_text=decision.cleaned_text,
@@ -161,6 +187,26 @@ class HermesListener:
             await self._handle_typed_thread_command(message, parsed_cmd[1], is_thread)
             return
 
+        allowed_econ, refusal, econ_policy = await self.economy_bridge.precheck_turn(
+            user=message.author,
+            guild=message.guild,
+            is_owner=is_owner,
+            role_ids=role_ids,
+            is_command=decision.is_command,
+            command_text=decision.cleaned_text,
+        )
+        if not allowed_econ:
+            if refusal:
+                try:
+                    await message.reply(
+                        refusal,
+                        mention_author=False,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                except discord.HTTPException:
+                    await channel.send(refusal, allowed_mentions=discord.AllowedMentions.none())
+            return
+
         effective_channel: Any = channel
         auto_thread_created = False
         auto_thread_initial_name: str | None = None
@@ -194,6 +240,20 @@ class HermesListener:
             parent_channel_id=parent_id,
             is_owner=is_owner,
         )
+        if econ_policy is not None:
+            backfill_chars = sum(len(str(item.get("text") or "")) for item in (context or ()))
+            self.economy_bridge.register_turn(
+                message_id=message.id,
+                user_id=message.author.id,
+                guild_id=message.guild.id,
+                channel_id=effective_channel.id,
+                profile=profile,
+                prompt_text=decision.cleaned_text,
+                input_chars=len(decision.cleaned_text or "") + backfill_chars,
+                policy=econ_policy,
+                message_obj=message,
+                user_obj=message.author,
+            )
         event = self.bridge.build_message_event(
             message,
             cleaned_text=decision.cleaned_text,
