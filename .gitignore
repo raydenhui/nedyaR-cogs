@@ -18,6 +18,7 @@ env/
 .coverage
 htmlcov/
 .tox/
+test-results/
 
 # Editors / IDEs
 .vscode/

@@ -45,6 +45,15 @@ When a local `hermes-agent` checkout is available, pass `--hermes-repo <path>` t
 
 Both cross-repo test files skip cleanly when `HERMES_AGENT_PATH` is unset, so standard CI and contributors without a local `hermes-agent` checkout stay green.
 
+## Continuous Integration
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request on `ubuntu-latest` with Python 3.11 and `Red-DiscordBot`:
+
+1. Validates root `info.json` and every `<cog>/info.json` manifest (including `hermes/info.json` `"requirements": []`).
+2. Verifies pure `hermes` modules import cleanly with `discord` and `redbot` imports blocked.
+3. Runs `pytest --import-mode=importlib */tests -v --junitxml=test-results/junit.xml`.
+4. Enforces the `MINIMUM_VALIDATION_TESTS` executed-test floor against `test-results/junit.xml` and uploads the JUnit XML artifact for 14 days.
+
 ## Tier 3: Live Discord Test Checklist
 
 Changes that touch Discord listeners, slash commands, Relay framing, or `DiscordBridge` behavior require live verification in a test Discord channel before merging.
