@@ -55,7 +55,16 @@ class SlashCommands:
 
         await interaction.response.defer()
         self.bridge.register_pending_slash_interaction(str(interaction.channel_id), interaction)
-        event = self.bridge.build_interaction_command_event(interaction, command_text)
+        channel = interaction.channel
+        profile = await self.resolve_profile_for_scope(
+            user=interaction.user,
+            guild_id=getattr(interaction, "guild_id", None),
+            channel_id=getattr(channel, "id", None),
+            parent_channel_id=getattr(channel, "parent_id", None),
+        )
+        event = self.bridge.build_interaction_command_event(
+            interaction, command_text, profile=profile
+        )
         status = await self.relay_server.push_inbound(event)
         if status == "buffered":
             await interaction.followup.send("Hermes gateway is idle; your command was queued.")
@@ -202,26 +211,35 @@ class SlashCommands:
                 return
             display_name = getattr(interaction.user, "display_name", None) or interaction.user.name
             chan_name = getattr(channel, "name", str(channel.id))
+            profile = await self.resolve_profile_for_scope(
+                user=interaction.user,
+                guild_id=getattr(interaction, "guild_id", None),
+                channel_id=channel.id,
+                parent_channel_id=getattr(channel, "parent_id", None),
+            )
+            source = {
+                "platform": "discord",
+                "chat_id": str(thread.id),
+                "chat_type": "thread",
+                "chat_name": f"{interaction.guild.name} / #{chan_name} > {thread_name}",
+                "user_id": str(interaction.user.id),
+                "user_name": display_name,
+                "user_display_name": display_name,
+                "thread_id": str(thread.id),
+                "parent_chat_id": str(channel.id),
+                "scope_id": str(interaction.guild_id),
+                "chat_topic": getattr(channel, "topic", None),
+                "message_id": str(interaction.id),
+                "auto_thread_created": True,
+                "auto_thread_initial_name": thread_name,
+            }
+            if profile:
+                source["profile"] = profile
             event = {
                 "text": message.strip(),
                 "message_type": "text",
                 "message_id": str(interaction.id),
-                "source": {
-                    "platform": "discord",
-                    "chat_id": str(thread.id),
-                    "chat_type": "thread",
-                    "chat_name": f"{interaction.guild.name} / #{chan_name} > {thread_name}",
-                    "user_id": str(interaction.user.id),
-                    "user_name": display_name,
-                    "user_display_name": display_name,
-                    "thread_id": str(thread.id),
-                    "parent_chat_id": str(channel.id),
-                    "scope_id": str(interaction.guild_id),
-                    "chat_topic": getattr(channel, "topic", None),
-                    "message_id": str(interaction.id),
-                    "auto_thread_created": True,
-                    "auto_thread_initial_name": thread_name,
-                },
+                "source": source,
             }
             await self.relay_server.push_inbound(event)
 

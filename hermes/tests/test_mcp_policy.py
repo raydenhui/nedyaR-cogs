@@ -6,6 +6,7 @@ from hermes.mcp_policy import (
     evaluate_mcp_command,
     is_mcp_actor_allowed,
     normalize_command_name,
+    resolve_effective_mcp_policy,
     scrub_obj,
     scrub_secrets,
 )
@@ -49,6 +50,36 @@ class TestMCPPolicyDefaultsAndNormalization:
     def test_normalize_command_name(self):
         assert normalize_command_name("  Hermes   Relay   Secret  ") == "hermes relay secret"
 
+    def test_for_guild_mapping_fail_closed_and_effective_resolution(self):
+        guild_default = MCPPolicy.for_guild_mapping({})
+        assert guild_default.enabled is False
+        assert guild_default.command_mode == "allowlist"
+        assert guild_default.allow_discord_writes is False
+
+        guild_enabled = MCPPolicy.for_guild_mapping(
+            {
+                "mcp_enabled": True,
+                "mcp_command_mode": "allowlist",
+                "mcp_allowed_cogs": ["Audio"],
+                "mcp_allow_discord_writes": False,
+            }
+        )
+        assert guild_enabled.enabled is True
+        assert guild_enabled.allowed_cogs == ("audio",)
+
+        global_on = MCPPolicy(enabled=True, command_mode="all_safe", allow_discord_writes=True)
+        global_off = MCPPolicy(enabled=False, command_mode="all_safe", allow_discord_writes=True)
+
+        # Global endpoint kill switch overrides enabled server policies.
+        killed = resolve_effective_mcp_policy(global_off, guild_enabled)
+        assert killed.enabled is False
+        assert killed.command_mode == "disabled"
+
+        # Non-guild (DM) calls inherit global policy; guild calls use the guild's own policy.
+        assert resolve_effective_mcp_policy(global_on, None) == global_on
+        assert resolve_effective_mcp_policy(global_on, guild_enabled) == guild_enabled
+        assert resolve_effective_mcp_policy(global_on, guild_default).enabled is False
+
 
 class TestEvaluateMCPCommand:
     def test_hard_blocked_commands_always_rejected(self):
@@ -56,7 +87,7 @@ class TestEvaluateMCPCommand:
             enabled=True,
             command_mode="all_safe",
             allowed_cogs=("core", "dev", "hermes"),
-            allowed_commands=("eval", "hermes mcp view", "set token"),
+            allowed_commands=("eval", "hermes mcp view", "hermes profile view", "set token"),
         )
         for sample in (
             "eval",
@@ -70,6 +101,8 @@ class TestEvaluateMCPCommand:
             "hermes relay env",
             "hermes mcp",
             "hermes mcp mode all_safe",
+            "hermes profile",
+            "hermes profile guilddefault default",
         ):
             decision = evaluate_mcp_command(sample, "Core", policy)
             assert not decision.allowed
@@ -77,6 +110,7 @@ class TestEvaluateMCPCommand:
 
         assert "eval" in HARD_BLOCKED_COMMANDS
         assert "hermes mcp" in HARD_BLOCKED_COMMANDS
+        assert "hermes profile" in HARD_BLOCKED_COMMANDS
 
     def test_disabled_endpoint_or_command_mode_blocks_everything(self):
         disabled_ep = MCPPolicy(enabled=False, command_mode="all_safe")

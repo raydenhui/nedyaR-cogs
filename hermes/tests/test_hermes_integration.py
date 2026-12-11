@@ -230,3 +230,124 @@ async def test_real_hermes_relay_transport_and_adapter_roundtrip(tmp_path):
         await adapter.disconnect()
     finally:
         await server.stop()
+
+
+@pytest.mark.asyncio
+async def test_real_hermes_relay_multi_profile_routing():
+    """Verify source['profile'] flows through Hermes WebSocketRelayTransport & RelayAdapter."""
+    from hermes.media_store import MediaStore
+    from hermes.relay_server import RelayServer
+
+    Platform, PlatformConfig, _ProcessingOutcome, RelayAdapter, RelayMediaClient, WebSocketRelayTransport = (
+        _import_hermes_relay()
+    )
+    from gateway.relay.descriptor import CONTRACT_VERSION, CapabilityDescriptor
+    from gateway.session import _session_key_namespace
+
+    outbound_log: list[dict] = []
+
+    async def handle_outbound(action: dict) -> dict:
+        outbound_log.append(action)
+        return {"success": True, "message_id": f"msg-{len(outbound_log)}"}
+
+    secret = "cross-repo-profile-secret-0123456789"
+    gateway_id = "gw-cross-repo-profile"
+    server = RelayServer(
+        host="127.0.0.1",
+        port=0,
+        gateway_id=gateway_id,
+        secret=secret,
+        bot_id="999999",
+        media_store=MediaStore(),
+        on_outbound=handle_outbound,
+    )
+    await server.start()
+
+    try:
+        transport = WebSocketRelayTransport(
+            f"ws://127.0.0.1:{server.bound_port}/relay",
+            "discord",
+            "999999",
+            identities=[("discord", "999999")],
+            gateway_id=gateway_id,
+            upgrade_secret=secret,
+        )
+        placeholder = CapabilityDescriptor(
+            contract_version=CONTRACT_VERSION,
+            platform="discord",
+            label="Placeholder",
+            max_message_length=2000,
+            supports_draft_streaming=False,
+            supports_edit=True,
+            supports_threads=True,
+            markdown_dialect="discord",
+            len_unit="chars",
+        )
+        adapter = RelayAdapter(PlatformConfig(), placeholder, transport=transport)
+        adapter._media_client = RelayMediaClient(
+            f"http://127.0.0.1:{server.bound_port}", gateway_id, secret
+        )
+
+        inbound_seen = []
+
+        async def capture_handle_message(event):
+            inbound_seen.append(event)
+
+        adapter.handle_message = capture_handle_message  # type: ignore[method-assign]
+        assert await adapter.connect() is True
+
+        await server.push_inbound(
+            {
+                "text": "owner dm",
+                "message_type": "text",
+                "message_id": "m-dm",
+                "source": {
+                    "platform": "discord",
+                    "chat_id": "dm-owner",
+                    "chat_type": "dm",
+                    "user_id": "1",
+                    "user_name": "Owner",
+                    "message_id": "m-dm",
+                    "profile": "default",
+                },
+            }
+        )
+        await server.push_inbound(
+            {
+                "text": "guild msg",
+                "message_type": "text",
+                "message_id": "m-guild",
+                "source": {
+                    "platform": "discord",
+                    "chat_id": "chan-sandbox",
+                    "chat_type": "group",
+                    "user_id": "2",
+                    "user_name": "Guest",
+                    "scope_id": "guild-1",
+                    "message_id": "m-guild",
+                    "profile": "sandbox",
+                },
+            }
+        )
+        await asyncio.sleep(0.05)
+
+        assert len(inbound_seen) == 2
+        ev_dm, ev_guild = inbound_seen
+        assert ev_dm.source.platform == Platform.DISCORD
+        assert ev_dm.source.profile == "default"
+        assert ev_guild.source.profile == "sandbox"
+        assert adapter._profile_by_chat["dm-owner"] == "default"
+        assert adapter._profile_by_chat["chan-sandbox"] == "sandbox"
+
+        res_dm = await adapter.send("dm-owner", "hi owner")
+        res_guild = await adapter.send("chan-sandbox", "hi guild")
+        assert res_dm.success is True
+        assert res_guild.success is True
+        assert outbound_log[-2]["metadata"]["profile"] == "default"
+        assert outbound_log[-1]["metadata"]["profile"] == "sandbox"
+        assert _session_key_namespace("default") == "agent:main"
+        assert _session_key_namespace("sandbox") == "agent:sandbox"
+
+        await adapter.disconnect()
+    finally:
+        await server.stop()

@@ -439,9 +439,148 @@ class TestCogCommandBinding:
     def test_mcp_and_relay_commands_bind_cleanly_without_ctx_param(self):
         from hermes.hermes import Hermes
 
-        assert len(Hermes.hermes_mcp.commands) == 15
+        assert len(Hermes.hermes_mcp.commands) == 16
         bad_mcp = [cmd.name for cmd in Hermes.hermes_mcp.commands if "ctx" in cmd.params]
         bad_relay = [cmd.name for cmd in Hermes.hermes_relay.commands if "ctx" in cmd.params]
+        bad_profile = [cmd.name for cmd in Hermes.hermes_profile.commands if "ctx" in cmd.params]
         assert bad_mcp == []
         assert bad_relay == []
+        assert bad_profile == []
+        assert len(Hermes.hermes_profile.commands) == 8
         assert list(Hermes.hermes_mcp.all_commands["allowcog"].params.keys()) == ["cog_name"]
+        assert list(Hermes.hermes_mcp.all_commands["endpoint"].params.keys()) == ["state"]
+        assert list(Hermes.hermes_profile.all_commands["owner"].params.keys()) == ["profile"]
+        assert list(Hermes.hermes_profile.all_commands["user"].params.keys()) == ["user", "profile"]
+        assert list(Hermes.hermes_profile.all_commands["guild"].params.keys()) == ["profile", "guild_id"]
+        assert list(Hermes.hermes_profile.all_commands["channel"].params.keys()) == ["profile", "channel"]
+        assert "ignoreprefix" in Hermes.hermes_setting.all_commands
+        assert "ignoreprefix" in Hermes.hermes_dm.all_commands
+        bad_setting = [cmd.name for cmd in Hermes.hermes_setting.commands if "ctx" in cmd.params]
+        bad_dm = [cmd.name for cmd in Hermes.hermes_dm.commands if "ctx" in cmd.params]
+        assert bad_setting == []
+        assert bad_dm == []
+        assert list(Hermes.hermes_setting.all_commands["ignoreprefix"].params.keys()) == ["state"]
+        assert list(Hermes.hermes_dm.all_commands["ignoreprefix"].params.keys()) == ["state"]
+
+
+class TestPerGuildMCPIsolation:
+    @pytest.mark.asyncio
+    async def test_per_guild_isolation_across_discovery_commands_and_writes(self):
+        bot, add_cogs, guild_a, ch_a, owner, guest, role_dj = _build_bot_and_world()
+        await add_cogs()
+
+        guild_b = _FakeGuild(288, "Private Guild", owner.id)
+        ch_b = _FakeTextChannel(502, "private-chat", guild=guild_b)
+        role_b = _FakeRole(302, "Mod")
+        guild_b.roles.append(role_b)
+        guild_b.text_channels.append(ch_b)
+        guild_b.members.append(_FakeMember(owner.id, "OwnerUser", guild=guild_b))
+        guild_b.system_channel = ch_b
+
+        guilds = {guild_a.id: guild_a, guild_b.id: guild_b}
+        channels = {ch_a.id: ch_a, ch_b.id: ch_b}
+        bot.get_guild = lambda gid: guilds.get(gid)
+        bot.get_channel = lambda cid: channels.get(cid)
+        bot._connection._guilds = guilds
+
+        state = {"global_enabled": True, "guild_a_writes": False}
+        bridge = RedbotMCPBridge(
+            bot,
+            get_mcp_policy=lambda: MCPPolicy(
+                enabled=state["global_enabled"],
+                command_mode="all_safe",
+                allow_discord_writes=True,
+            ),
+            get_guild_mcp_policy=lambda gid: (
+                MCPPolicy(
+                    enabled=True,
+                    command_mode="allowlist",
+                    allowed_cogs=("audio",),
+                    allow_discord_writes=state["guild_a_writes"],
+                )
+                if gid == guild_a.id
+                else MCPPolicy(enabled=False)
+            ),
+        )
+
+        # list_guilds hides guild_b where MCP is disabled and surfaces guild_a policy.
+        listed, err = await bridge.execute_tool("redbot_list_guilds", {})
+        assert not err
+        assert [g["id"] for g in listed["guilds"]] == [str(guild_a.id)]
+        assert listed["guilds"][0]["mcp_policy"]["command_mode"] == "allowlist"
+        assert listed["guilds"][0]["mcp_policy"]["allow_discord_writes"] is False
+
+        # guild_info and channel_history fail closed on disabled guild_b.
+        info_a, err = await bridge.execute_tool("redbot_get_guild_info", {"guild_id": str(guild_a.id)})
+        assert not err and info_a["mcp_policy"]["allowed_cogs"] == ["audio"]
+        info_b, err = await bridge.execute_tool("redbot_get_guild_info", {"guild_id": str(guild_b.id)})
+        assert err and "disabled for guild" in info_b["error"]
+
+        hist_a, err = await bridge.execute_tool("redbot_get_channel_history", {"channel_id": str(ch_a.id)})
+        assert not err and hist_a["guild_id"] == str(guild_a.id)
+        hist_b, err = await bridge.execute_tool("redbot_get_channel_history", {"channel_id": str(ch_b.id)})
+        assert err and "disabled for guild" in hist_b["error"]
+
+        # Cog/command discovery honors per-guild allowlist and blocks disabled guild_b.
+        cogs_a, err = await bridge.execute_tool("redbot_list_cogs", {"guild_id": str(guild_a.id)})
+        assert not err
+        counts_a = {c["name"]: c["allowed_commands_count"] for c in cogs_a["cogs"]}
+        assert counts_a == {"Audio": 3, "Utility": 0}
+        _, err = await bridge.execute_tool("redbot_list_cogs", {"guild_id": str(guild_b.id)})
+        assert err
+
+        cmds_a, err = await bridge.execute_tool("redbot_list_commands", {"guild_id": str(guild_a.id)})
+        assert not err
+        allowed_map = {c["qualified_name"]: c["allowed_by_mcp"] for c in cmds_a["commands"]}
+        assert allowed_map["play"] is True
+        assert allowed_map["pages"] is False
+
+        help_play, err = await bridge.execute_tool(
+            "redbot_get_command_help", {"command": "play", "guild_id": str(guild_a.id)}
+        )
+        assert not err and help_play["allowed_by_mcp"] is True
+        _, err = await bridge.execute_tool(
+            "redbot_get_command_help", {"command": "play", "guild_id": str(guild_b.id)}
+        )
+        assert err
+
+        # run_command defaults to the single enabled guild (guild_a), blocks Utility, blocks guild_b.
+        ok_play, err = await bridge.execute_tool("redbot_run_command", {"command": "play lofi"})
+        assert not err and ok_play["guild_id"] == str(guild_a.id)
+        _, err = await bridge.execute_tool(
+            "redbot_run_command", {"command": "pages", "guild_id": str(guild_a.id)}
+        )
+        assert err
+        blocked_b, err = await bridge.execute_tool(
+            "redbot_run_command", {"command": "play lofi", "guild_id": str(guild_b.id)}
+        )
+        assert err and "disabled for guild" in blocked_b["error"]
+
+        # Discord writes stay blocked in guild_a until guild_a itself allows them (global writes True is not enough).
+        for tool_name, payload in (
+            ("redbot_send_message", {"channel_id": str(ch_a.id), "content": "hi"}),
+            (
+                "redbot_manage_role",
+                {"guild_id": str(guild_a.id), "action": "add", "user_id": str(guest.id), "role_id": str(role_dj.id)},
+            ),
+            ("redbot_manage_channel", {"guild_id": str(guild_a.id), "action": "create_text", "name": "ok"}),
+        ):
+            res, err = await bridge.execute_tool(tool_name, payload)
+            assert err and "allow_discord_writes=False" in res["error"]
+
+        state["guild_a_writes"] = True
+        sent_a, err = await bridge.execute_tool(
+            "redbot_send_message", {"channel_id": str(ch_a.id), "content": "hi"}
+        )
+        assert not err and sent_a["ok"] is True
+
+        # Disabled guild_b still refuses writes even after guild_a enables writes.
+        refused_b, err = await bridge.execute_tool(
+            "redbot_send_message", {"channel_id": str(ch_b.id), "content": "nope"}
+        )
+        assert err and "disabled for guild" in refused_b["error"]
+
+        # Master kill switch blocks everything including guild_a.
+        state["global_enabled"] = False
+        master_off, err = await bridge.execute_tool("redbot_list_guilds", {})
+        assert err and "endpoint is disabled" in master_off["error"]

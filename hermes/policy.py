@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from .protocol import parse_typed_command
 
@@ -34,6 +35,7 @@ class GuildPolicy:
     allow_mention_roles: bool = False
     allow_mention_users: bool = True
     allow_mention_replied_user: bool = True
+    ignore_command_prefix: bool = True
 
     @classmethod
     def from_mapping(cls, data: dict) -> "GuildPolicy":
@@ -61,6 +63,7 @@ class GuildPolicy:
             allow_mention_roles=bool(data.get("allow_mention_roles", False)),
             allow_mention_users=bool(data.get("allow_mention_users", True)),
             allow_mention_replied_user=bool(data.get("allow_mention_replied_user", True)),
+            ignore_command_prefix=bool(data.get("ignore_command_prefix", True)),
         )
 
 
@@ -71,6 +74,7 @@ class DMPolicy:
     mode: str = "allowlist"  # allowlist | optin | all | disabled
     allowed_users: tuple[int, ...] = ()
     allowed_roles: tuple[int, ...] = ()
+    ignore_command_prefix: bool = True
 
     @classmethod
     def from_mapping(cls, data: dict) -> "DMPolicy":
@@ -79,6 +83,7 @@ class DMPolicy:
             mode=str(data.get("dm_policy", "allowlist") or "allowlist").lower(),
             allowed_users=tuple(int(x) for x in data.get("dm_allowed_users", []) or ()),
             allowed_roles=tuple(int(x) for x in data.get("dm_allowed_roles", []) or ()),
+            ignore_command_prefix=bool(data.get("dm_ignore_command_prefix", True)),
         )
 
 
@@ -117,6 +122,26 @@ def has_inline_bot_mention(content: str, bot_id: int) -> bool:
     """Return True if ``content`` literally contains ``<@bot_id>`` or ``<@!bot_id>``."""
     text = content or ""
     return f"<@{bot_id}>" in text or f"<@!{bot_id}>" in text
+
+
+def starts_with_command_prefix(
+    content: str,
+    prefixes: Iterable[str],
+    *,
+    bot_id: Optional[int] = None,
+) -> bool:
+    """Return True if ``content`` begins with a non-mention Redbot command prefix."""
+    if not content:
+        return False
+    mention_tokens = {f"<@{bot_id}>", f"<@!{bot_id}>"} if bot_id is not None else set()
+    for prefix in prefixes or ():
+        if not prefix:
+            continue
+        if mention_tokens and prefix.strip() in mention_tokens:
+            continue
+        if content.startswith(prefix):
+            return True
+    return False
 
 
 def is_user_authorized_guild(
@@ -185,6 +210,7 @@ def evaluate_guild_message(
     is_reply_message: bool,
     has_attachments: bool,
     policy: GuildPolicy,
+    command_prefixes: Iterable[str] = (),
 ) -> GuildDecision:
     """Evaluate all native Hermes Discord admission, mention, thread, and backfill rules."""
     if author_id == bot_id:
@@ -199,6 +225,11 @@ def evaluate_guild_message(
         channel_id, parent_channel_id, policy.allowed_channels
     ):
         return GuildDecision(admit=False, reason="channel_not_allowed")
+
+    if policy.ignore_command_prefix and starts_with_command_prefix(
+        content, command_prefixes, bot_id=bot_id
+    ):
+        return GuildDecision(admit=False, reason="command_prefix")
 
     if author_is_bot:
         if policy.allow_bots == "none" or policy.allow_bots not in ("mentions", "all"):
@@ -275,6 +306,7 @@ def evaluate_dm_message(
     content: str,
     has_attachments: bool,
     policy: DMPolicy,
+    command_prefixes: Iterable[str] = (),
 ) -> DMDecision:
     """Evaluate all DM admission rules."""
     if author_is_bot or author_id == bot_id:
@@ -289,6 +321,11 @@ def evaluate_dm_message(
     ):
         return DMDecision(admit=False, reason="dm_unauthorized")
 
+    if policy.ignore_command_prefix and starts_with_command_prefix(
+        content, command_prefixes, bot_id=bot_id
+    ):
+        return DMDecision(admit=False, reason="command_prefix")
+
     cleaned_text = clean_bot_mentions(content, bot_id)
     if not cleaned_text and not has_attachments:
         return DMDecision(admit=False, reason="empty")
@@ -300,3 +337,122 @@ def evaluate_dm_message(
         cleaned_text=cleaned_text,
         is_command=is_command,
     )
+
+
+PROFILE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def normalize_profile_name(value: Optional[str]) -> Optional[str]:
+    """Normalize a Hermes profile name, returning ``None`` when blank."""
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip().lower()
+    return text or None
+
+
+def is_valid_profile_name(name: Optional[str]) -> bool:
+    """Return True if ``name`` is a valid Hermes Agent profile identifier."""
+    norm = normalize_profile_name(name)
+    return bool(norm and PROFILE_NAME_RE.match(norm))
+
+
+def _valid_profile_or_none(value: Any) -> Optional[str]:
+    if value is None or isinstance(value, bool):
+        return None
+    norm = normalize_profile_name(str(value))
+    return norm if norm and PROFILE_NAME_RE.match(norm) else None
+
+
+def _parse_id_profile_map(raw: Any) -> tuple[tuple[int, str], ...]:
+    if not isinstance(raw, Mapping):
+        return ()
+    cleaned: dict[int, str] = {}
+    for raw_id, raw_profile in raw.items():
+        if raw_id is None or isinstance(raw_id, bool):
+            continue
+        try:
+            key_id = int(str(raw_id).strip())
+        except (TypeError, ValueError):
+            continue
+        profile = _valid_profile_or_none(raw_profile)
+        if profile is None:
+            continue
+        cleaned[key_id] = profile
+    return tuple(sorted(cleaned.items()))
+
+
+@dataclass(frozen=True)
+class ProfileRoutingPolicy:
+    """Owner-controlled multi-profile routing rules across DMs, guilds, and channels."""
+
+    dm_owner_profile: Optional[str] = None
+    dm_default_profile: Optional[str] = None
+    dm_user_profiles: tuple[tuple[int, str], ...] = ()
+    guild_default_profile: Optional[str] = None
+    guild_profiles: tuple[tuple[int, str], ...] = ()
+    channel_profiles: tuple[tuple[int, str], ...] = ()
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any]) -> "ProfileRoutingPolicy":
+        """Build a ``ProfileRoutingPolicy`` from Red global Config values."""
+        mapping = data if isinstance(data, Mapping) else {}
+        return cls(
+            dm_owner_profile=_valid_profile_or_none(mapping.get("profile_dm_owner")),
+            dm_default_profile=_valid_profile_or_none(mapping.get("profile_dm_default")),
+            dm_user_profiles=_parse_id_profile_map(mapping.get("profile_dm_users")),
+            guild_default_profile=_valid_profile_or_none(mapping.get("profile_guild_default")),
+            guild_profiles=_parse_id_profile_map(mapping.get("profile_guilds")),
+            channel_profiles=_parse_id_profile_map(mapping.get("profile_channels")),
+        )
+
+    @property
+    def rule_count(self) -> int:
+        """Total number of active profile routing rules."""
+        return (
+            int(self.dm_owner_profile is not None)
+            + int(self.dm_default_profile is not None)
+            + len(self.dm_user_profiles)
+            + int(self.guild_default_profile is not None)
+            + len(self.guild_profiles)
+            + len(self.channel_profiles)
+        )
+
+    def dm_user_map(self) -> dict[int, str]:
+        return dict(self.dm_user_profiles)
+
+    def guild_map(self) -> dict[int, str]:
+        return dict(self.guild_profiles)
+
+    def channel_map(self) -> dict[int, str]:
+        return dict(self.channel_profiles)
+
+
+def resolve_target_profile(
+    policy: ProfileRoutingPolicy,
+    *,
+    user_id: int,
+    is_owner: bool,
+    guild_id: Optional[int] = None,
+    channel_id: Optional[int] = None,
+    parent_channel_id: Optional[int] = None,
+) -> Optional[str]:
+    """Resolve the target Hermes profile for a Discord DM or guild interaction/message."""
+    if guild_id is None:
+        dm_users = policy.dm_user_map()
+        uid = int(user_id)
+        if uid in dm_users:
+            return dm_users[uid]
+        if is_owner and policy.dm_owner_profile:
+            return policy.dm_owner_profile
+        return policy.dm_default_profile
+
+    channels = policy.channel_map()
+    if channel_id is not None and int(channel_id) in channels:
+        return channels[int(channel_id)]
+    if parent_channel_id is not None and int(parent_channel_id) in channels:
+        return channels[int(parent_channel_id)]
+    guilds = policy.guild_map()
+    gid = int(guild_id)
+    if gid in guilds:
+        return guilds[gid]
+    return policy.guild_default_profile

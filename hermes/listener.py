@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections import OrderedDict
-from typing import Any
+from typing import Any, Optional
 
 import discord
 from redbot.core import commands
@@ -34,6 +34,22 @@ class HermesListener:
             seen.popitem(last=False)
         return False
 
+    async def _get_command_prefixes(self, guild: Optional[discord.Guild]) -> list[str]:
+        """Return valid Redbot command prefixes for ``guild`` (or DMs when ``None``)."""
+        fn = getattr(self.bot, "get_valid_prefixes", None)
+        if not callable(fn):
+            return []
+        try:
+            prefixes = await fn(guild)
+        except Exception:
+            log.debug(
+                "Failed fetching command prefixes for guild %s",
+                getattr(guild, "id", None),
+                exc_info=True,
+            )
+            return []
+        return [str(p) for p in (prefixes or ()) if p]
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         if not getattr(self.bot, "user", None):
@@ -59,6 +75,7 @@ class HermesListener:
         is_owner = await self.bot.is_owner(message.author)
         opted_in = bool(await self.config.user(message.author).dm_enabled())
         mutual_roles = self.get_mutual_role_ids(message.author) if dm_policy.allowed_roles else ()
+        prefixes = await self._get_command_prefixes(None) if dm_policy.ignore_command_prefix else ()
 
         decision = evaluate_dm_message(
             author_id=message.author.id,
@@ -70,6 +87,7 @@ class HermesListener:
             content=message.content or "",
             has_attachments=bool(message.attachments),
             policy=dm_policy,
+            command_prefixes=prefixes,
         )
         if not decision.admit:
             return
@@ -78,10 +96,12 @@ class HermesListener:
             log.debug("Dropping DM inbound: Relay gateway is disconnected")
             return
 
+        profile = await self.resolve_profile_for_scope(user=message.author, is_owner=is_owner)
         event = self.bridge.build_message_event(
             message,
             cleaned_text=decision.cleaned_text,
             is_command=decision.is_command,
+            profile=profile,
         )
         await self.relay_server.push_inbound(event)
 
@@ -106,6 +126,7 @@ class HermesListener:
         is_owner = await self.bot.is_owner(message.author)
         mention_user_ids = [u.id for u in getattr(message, "mentions", ()) or ()]
         mention_role_ids = [r.id for r in getattr(message, "role_mentions", ()) or ()]
+        prefixes = await self._get_command_prefixes(message.guild) if policy.ignore_command_prefix else ()
 
         decision = evaluate_guild_message(
             author_id=message.author.id,
@@ -125,6 +146,7 @@ class HermesListener:
             is_reply_message=is_reply_message,
             has_attachments=bool(message.attachments),
             policy=policy,
+            command_prefixes=prefixes,
         )
         if not decision.admit:
             return
@@ -165,6 +187,13 @@ class HermesListener:
                 policy.history_backfill_limit,
             )
 
+        profile = await self.resolve_profile_for_scope(
+            user=message.author,
+            guild_id=message.guild.id,
+            channel_id=channel.id,
+            parent_channel_id=parent_id,
+            is_owner=is_owner,
+        )
         event = self.bridge.build_message_event(
             message,
             cleaned_text=decision.cleaned_text,
@@ -174,6 +203,7 @@ class HermesListener:
             auto_thread_initial_name=auto_thread_initial_name,
             context=context,
             context_error=context_error,
+            profile=profile,
         )
         await self.relay_server.push_inbound(event)
 
@@ -220,5 +250,14 @@ class HermesListener:
 
         prompt_id, option_id = decoded
         await interaction.response.defer()
-        event = self.bridge.build_prompt_response_event(interaction, prompt_id, option_id)
+        channel = interaction.channel
+        profile = await self.resolve_profile_for_scope(
+            user=interaction.user,
+            guild_id=getattr(interaction, "guild_id", None),
+            channel_id=getattr(channel, "id", None),
+            parent_channel_id=getattr(channel, "parent_id", None),
+        )
+        event = self.bridge.build_prompt_response_event(
+            interaction, prompt_id, option_id, profile=profile
+        )
         await self.relay_server.push_inbound(event)

@@ -16,7 +16,7 @@ import aiohttp
 import discord
 
 from .media_store import MEDIA_MAX_BYTES, MediaStore, extract_local_media_id
-from .policy import GuildPolicy
+from .policy import GuildPolicy, normalize_profile_name
 from .protocol import (
     DISCORD_MAX_MESSAGE_LENGTH,
     classify_attachment_kind,
@@ -172,6 +172,7 @@ class DiscordBridge:
         auto_thread_initial_name: Optional[str] = None,
         context: Optional[list[dict[str, Any]]] = None,
         context_error: bool = False,
+        profile: Optional[str] = None,
     ) -> dict[str, Any]:
         """Build a Relay v1 ``MessageEvent`` payload from a Discord message."""
         effective_channel = channel_override or message.channel
@@ -202,6 +203,9 @@ class DiscordBridge:
             source["auto_thread_created"] = True
         if auto_thread_initial_name:
             source["auto_thread_initial_name"] = auto_thread_initial_name
+        norm_profile = normalize_profile_name(profile)
+        if norm_profile:
+            source["profile"] = norm_profile
 
         media_urls: list[str] = []
         media: list[dict[str, Any]] = []
@@ -258,7 +262,13 @@ class DiscordBridge:
             event["context_error"] = True
         return event
 
-    def build_interaction_command_event(self, interaction: Any, command_text: str) -> dict[str, Any]:
+    def build_interaction_command_event(
+        self,
+        interaction: Any,
+        command_text: str,
+        *,
+        profile: Optional[str] = None,
+    ) -> dict[str, Any]:
         """Build a Relay ``MessageEvent`` for a ``/hermes <subcommand>`` interaction."""
         channel = interaction.channel
         chat_type, chat_name, chat_topic, parent_chat_id = _format_channel_labels(channel)
@@ -282,6 +292,9 @@ class DiscordBridge:
             source["scope_id"] = str(interaction.guild_id)
         if parent_chat_id is not None:
             source["parent_chat_id"] = parent_chat_id
+        norm_profile = normalize_profile_name(profile)
+        if norm_profile:
+            source["profile"] = norm_profile
 
         return {
             "text": command_text,
@@ -291,10 +304,17 @@ class DiscordBridge:
         }
 
     def build_prompt_response_event(
-        self, interaction: Any, prompt_id: str, option_id: str
+        self,
+        interaction: Any,
+        prompt_id: str,
+        option_id: str,
+        *,
+        profile: Optional[str] = None,
     ) -> dict[str, Any]:
         """Build a Relay ``MessageEvent`` carrying a structured ``prompt_response``."""
-        event = self.build_interaction_command_event(interaction, f"/{option_id}")
+        event = self.build_interaction_command_event(
+            interaction, f"/{option_id}", profile=profile
+        )
         prompt_msg = getattr(interaction, "message", None)
         event["prompt_response"] = {
             "prompt_id": prompt_id,

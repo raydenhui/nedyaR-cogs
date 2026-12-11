@@ -27,6 +27,7 @@ HARD_BLOCKED_COMMANDS: frozenset[str] = frozenset(
         "hermes relay secret",
         "hermes relay env",
         "hermes mcp",
+        "hermes profile",
     }
 )
 
@@ -98,12 +99,16 @@ class MCPPolicy:
     command_timeout: float = 15.0
 
     @classmethod
-    def from_mapping(cls, data: Mapping[str, Any]) -> MCPPolicy:
-        """Build a normalized ``MCPPolicy`` from unprefixed or ``mcp_*`` config keys."""
+    def _from_mapping_with_default_enabled(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        default_enabled: bool,
+    ) -> MCPPolicy:
         raw_mode = str(_pick(data, "command_mode", "allowlist") or "allowlist").strip().lower()
         mode = raw_mode if raw_mode in VALID_COMMAND_MODES else "allowlist"
         return cls(
-            enabled=bool(_pick(data, "enabled", True)),
+            enabled=bool(_pick(data, "enabled", default_enabled)),
             command_mode=mode,
             allowed_cogs=_normalize_tuple(_pick(data, "allowed_cogs", ())),
             denied_cogs=_normalize_tuple(_pick(data, "denied_cogs", ())),
@@ -114,6 +119,28 @@ class MCPPolicy:
             allowed_actors=_normalize_int_tuple(_pick(data, "allowed_actors", ())),
             command_timeout=_clamp_timeout(_pick(data, "command_timeout", 15.0)),
         )
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any]) -> MCPPolicy:
+        """Build a normalized global ``MCPPolicy`` (endpoint defaults enabled)."""
+        return cls._from_mapping_with_default_enabled(data, default_enabled=True)
+
+    @classmethod
+    def for_guild_mapping(cls, data: Mapping[str, Any]) -> MCPPolicy:
+        """Build a normalized per-guild ``MCPPolicy`` (fail-closed disabled by default)."""
+        return cls._from_mapping_with_default_enabled(data, default_enabled=False)
+
+
+def resolve_effective_mcp_policy(
+    global_policy: MCPPolicy,
+    guild_policy: Optional[MCPPolicy] = None,
+) -> MCPPolicy:
+    """Resolve effective MCP policy for global/DM calls or a specific guild."""
+    if not global_policy.enabled:
+        return MCPPolicy(enabled=False, command_mode="disabled")
+    if guild_policy is None:
+        return global_policy
+    return guild_policy
 
 
 @dataclass(frozen=True)

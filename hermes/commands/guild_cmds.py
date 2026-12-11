@@ -67,6 +67,11 @@ class GuildCommands:
     async def hermes_mcp(self, ctx: commands.Context) -> None:
         """Manage the embedded Redbot MCP server and cog-control policy (bot owner only)."""
 
+    @hermes.group(name="profile")
+    @commands.is_owner()
+    async def hermes_profile(self, ctx: commands.Context) -> None:
+        """Route Discord DMs, servers, and channels to Hermes Agent profiles (bot owner only)."""
+
     @hermes.command(name="toggle")
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
@@ -341,6 +346,11 @@ class GuildCommands:
         await self.refresh_guild_policy(ctx.guild.id)
         await ctx.send(f"Allow bots mode set to `{lowered}`.")
 
+    @hermes_setting.command(name="ignoreprefix")
+    async def setting_ignoreprefix(self, ctx: commands.Context, state: str) -> None:
+        """Ignore messages starting with the bot's command prefix (`on`/`off`)."""
+        await self._set_bool_setting(ctx, "ignore_command_prefix", "Ignore command prefix", state)
+
     # ── Guild authorization ──────────────────────────────────────────────
 
     @hermes.group(name="allow")
@@ -448,12 +458,45 @@ class GuildCommands:
                 f"free_auto_thread=`{policy.free_response_auto_thread}` | "
                 f"backfill=`{policy.history_backfill}` ({policy.history_backfill_limit}) | "
                 f"reactions=`{policy.reactions}` | "
-                f"reply_mode=`{policy.reply_to_mode}`"
+                f"reply_mode=`{policy.reply_to_mode}` | "
+                f"ignore_prefix=`{policy.ignore_command_prefix}`"
             ),
             inline=False,
         )
         embed.add_field(name="Allowed Users", value=users, inline=True)
         embed.add_field(name="Allowed Roles", value=roles, inline=True)
+
+        profile_policy = await self.refresh_profile_policy()
+        guild_profiles = profile_policy.guild_map()
+        if ctx.guild.id in guild_profiles:
+            profile_line = f"`{guild_profiles[ctx.guild.id]}` (guild override)"
+        elif profile_policy.guild_default_profile:
+            profile_line = f"`{profile_policy.guild_default_profile}` (global guild default)"
+        else:
+            profile_line = "`default` (unpinned)"
+        chan_overrides = []
+        for cid, pname in profile_policy.channel_profiles:
+            ch = ctx.guild.get_channel_or_thread(cid)
+            if ch is not None:
+                chan_overrides.append(f"{ch.mention} -> `{pname}`")
+        if chan_overrides:
+            joined = ", ".join(chan_overrides)
+            if len(joined) > 850:
+                joined = joined[:847] + "..."
+            profile_line += f"\nChannel overrides: {joined}"
+        embed.add_field(name="Hermes Profile", value=profile_line, inline=False)
+
+        global_mcp = await self.refresh_mcp_policy()
+        guild_mcp = await self.refresh_guild_mcp_policy(ctx.guild.id)
+        if not global_mcp.enabled:
+            mcp_text = "Disabled (global `/mcp` endpoint off)"
+        elif not guild_mcp.enabled:
+            mcp_text = "Disabled (owner can enable with `[p]hermes mcp toggle`)"
+        else:
+            writes_lbl = "on" if guild_mcp.allow_discord_writes else "off"
+            mcp_text = f"Enabled (`{guild_mcp.command_mode}`, writes=`{writes_lbl}`)"
+        embed.add_field(name="MCP Status", value=mcp_text, inline=False)
+
         await ctx.send(embed=embed)
 
 
