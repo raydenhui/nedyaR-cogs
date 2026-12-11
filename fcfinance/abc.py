@@ -8,6 +8,7 @@ from discord.ext.commands.cog import CogMeta
 from redbot.core.bot import Red
 
 from .api import GoogleSheetsClient
+from .server_api import CompanyLedgerServerClient
 
 
 class CompositeMetaClass(CogMeta, ABCMeta):
@@ -35,6 +36,20 @@ class MixinMeta(ABC):
 
     @abstractmethod
     async def get_guild_sheet_id(self, guild: discord.Guild) -> Optional[str]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_guild_backend(self, guild: Optional[discord.Guild]) -> str:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_guild_server_client(
+        self, guild: Optional[discord.Guild]
+    ) -> tuple[Optional[CompanyLedgerServerClient], Optional[str]]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def reset_guild_server_client(self, guild_id: int) -> None:
         raise NotImplementedError
 
     @abstractmethod

@@ -13,6 +13,7 @@ from ..api import SheetsApiError, SheetsNotConfiguredError
 from ..auth import ServiceAccountCredentials, SheetsAuthError
 from ..formatting import sheet_url
 from ..models import extract_spreadsheet_id
+from ..server_api import ServerApiError, ServerNotConfiguredError, validate_server_url
 from .finance_cmds import FinanceCommands
 
 
@@ -22,7 +23,7 @@ class SetupCommands(MixinMeta):
     @FinanceCommands.fcfinance.group(name="setup")
     @commands.is_owner()
     async def fc_setup(self, ctx: commands.Context):
-        """Manage global Google Service Account credentials (bot owner only)."""
+        """Manage global credentials and test the active guild backend."""
 
     @fc_setup.command(name="serviceaccount", aliases=["sa", "credentials"])
     async def fc_setup_serviceaccount(
@@ -52,7 +53,6 @@ class SetupCommands(MixinMeta):
             )
             return
 
-        # Strip optional markdown code fences
         cleaned = raw.strip()
         if cleaned.startswith("```"):
             lines = cleaned.splitlines()
@@ -81,7 +81,31 @@ class SetupCommands(MixinMeta):
 
     @fc_setup.command(name="test")
     async def fc_setup_test(self, ctx: commands.Context):
-        """Verify Service Account OAuth2 authentication and spreadsheet access."""
+        """Verify active backend authentication and access (Google Sheets or CompanyLedger-Server)."""
+        if ctx.guild and await self.get_guild_backend(ctx.guild) == "server":
+            client, server_url = await self.get_guild_server_client(ctx.guild)
+            if not client or not server_url:
+                await ctx.send(
+                    "Server backend is selected, but no URL is set. "
+                    "Run `[p]fcfinance config server <url> <api_key>`."
+                )
+                return
+            async with ctx.typing():
+                try:
+                    health = await client.check_health()
+                    ov, fc_name = await client.fetch_overview()
+                except (ServerApiError, ServerNotConfiguredError) as exc:
+                    await ctx.send(f"CompanyLedger-Server check failed: {exc}")
+                    return
+                except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                    await ctx.send(f"Network error contacting CompanyLedger-Server: {exc}")
+                    return
+            await ctx.send(
+                f"Connected to **CompanyLedger-Server** (`{server_url}`, v{health.get('version', '?')}).\n"
+                f"Free Company: **{fc_name}** · Chest Balance: **{ov.chest_balance} Gil** ({ov.metadata})"
+            )
+            return
+
         client = await self.get_client()
         if not client.is_authenticated:
             await ctx.send("No Google Service Account key is set yet.")
@@ -122,7 +146,74 @@ class SetupCommands(MixinMeta):
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
     async def fc_config(self, ctx: commands.Context):
-        """Configure spreadsheet, form, alert channel, and permissions for this server."""
+        """Configure backend (`sheets`/`server`), alert channel, and permissions for this server."""
+
+    @fc_config.command(name="backend")
+    async def fc_config_backend(self, ctx: commands.Context, mode: str = ""):
+        """Select or view the active server backend (`sheets` or `server`)."""
+        if not mode.strip():
+            cur = await self.get_guild_backend(ctx.guild)
+            await ctx.send(
+                f"Active backend for this server: **{cur}**. "
+                "Switch with `[p]fcfinance config backend server` or `sheets`."
+            )
+            return
+
+        cleaned = mode.strip().lower()
+        if cleaned not in ("sheets", "server"):
+            await ctx.send("Backend must be `sheets` or `server`.")
+            return
+
+        guild_conf = self.config.guild(ctx.guild)
+        await guild_conf.backend.set(cleaned)
+        await guild_conf.seen_keys.set([])
+        await guild_conf.poller_initialized.set(False)
+        await ctx.send(f"FCFinance backend switched to **{cleaned}**.")
+
+    @fc_config.command(name="server")
+    async def fc_config_server(
+        self,
+        ctx: commands.Context,
+        server_url: str,
+        api_key: Optional[str] = None,
+    ):
+        """Configure CompanyLedger-Server URL and optional scoped API key (`discord_bot`).
+
+        Your invoking message is deleted immediately if an API key is included.
+        """
+        if api_key and ctx.guild:
+            with contextlib.suppress(discord.Forbidden, discord.HTTPException):
+                await ctx.message.delete()
+
+        try:
+            clean_url = validate_server_url(server_url)
+        except ValueError as exc:
+            await ctx.send(str(exc))
+            return
+
+        guild_conf = self.config.guild(ctx.guild)
+        await guild_conf.server_url.set(clean_url)
+        if api_key is not None and api_key.strip():
+            await guild_conf.server_api_key.set(api_key.strip())
+        await guild_conf.backend.set("server")
+        await guild_conf.seen_keys.set([])
+        await guild_conf.poller_initialized.set(False)
+        await self.reset_guild_server_client(ctx.guild.id)
+
+        key_note = "API key saved." if api_key else "Keep existing API key (or re-run with `<api_key>`)."
+        await ctx.send(
+            f"CompanyLedger-Server configured: <{clean_url}> (backend set to **server**). {key_note}"
+        )
+
+    @fc_config.command(name="clearserver")
+    async def fc_config_clearserver(self, ctx: commands.Context):
+        """Clear saved CompanyLedger-Server URL and API key for this server."""
+        guild_conf = self.config.guild(ctx.guild)
+        await guild_conf.server_url.set(None)
+        await guild_conf.server_api_key.set(None)
+        await guild_conf.backend.set("sheets")
+        await self.reset_guild_server_client(ctx.guild.id)
+        await ctx.send("Cleared CompanyLedger-Server settings and reverted backend to `sheets`.")
 
     @fc_config.command(name="sheet")
     async def fc_config_sheet(self, ctx: commands.Context, spreadsheet_id_or_url: str):
@@ -226,8 +317,11 @@ class SetupCommands(MixinMeta):
     async def fc_config_view(self, ctx: commands.Context):
         """Show current FCFinance settings for this server."""
         guild_conf = self.config.guild(ctx.guild)
+        backend = await self.get_guild_backend(ctx.guild)
         sheet_id = await guild_conf.spreadsheet_id()
         form_url = await guild_conf.form_url()
+        server_url = await guild_conf.server_url()
+        has_server_key = bool(await guild_conf.server_api_key())
         channel_id = await guild_conf.channel_id()
         poll_minutes = await guild_conf.poll_interval_minutes()
         log_role_id = await guild_conf.log_role_id()
@@ -239,6 +333,14 @@ class SetupCommands(MixinMeta):
         embed = discord.Embed(
             title="FCFinance Settings",
             color=await ctx.embed_colour(),
+        )
+        embed.add_field(name="Active Backend", value=f"`{backend}`", inline=True)
+        embed.add_field(
+            name="CompanyLedger-Server",
+            value=f"{server_url} (API key: {'Configured' if has_server_key else 'Not set'})"
+            if server_url
+            else "Not set",
+            inline=False,
         )
         embed.add_field(
             name="Service Account",
