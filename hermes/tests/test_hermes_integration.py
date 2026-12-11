@@ -351,3 +351,145 @@ async def test_real_hermes_relay_multi_profile_routing():
         await adapter.disconnect()
     finally:
         await server.stop()
+
+
+@pytest.mark.asyncio
+async def test_real_hermes_outbound_webhook_usage_roundtrip():
+    """Verify Hermes outbound_webhooks signing + normalize_usage wire format against /relay/usage."""
+    if HERMES_AGENT_PATH not in sys.path:
+        sys.path.insert(0, HERMES_AGENT_PATH)
+    from dataclasses import asdict
+
+    import aiohttp
+
+    from agent.outbound_webhooks import WebhookTarget, _build_delivery, _serialize_payload
+    from agent.usage_pricing import normalize_usage
+    from hermes.economy import EconomyPolicy, TurnUsageCorrelator, calculate_usage_cost
+    from hermes.relay_server import RelayServer
+
+    correlator = TurnUsageCorrelator()
+    policy = EconomyPolicy(
+        enabled=True,
+        credits_per_1k_input=2.0,
+        credits_per_1k_output=4.0,
+        credits_per_1k_cache_read=0.2,
+    )
+    turn = correlator.register_turn(
+        message_id="msg-wire-1",
+        user_id="42",
+        guild_id=10,
+        channel_id="20",
+        profile="default",
+        prompt_text="ping",
+        input_chars=4,
+        policy=policy,
+    )
+
+    events_seen: list[str] = []
+
+    async def on_usage(payload: dict) -> dict:
+        action, _matched = correlator.ingest_webhook(payload)
+        events_seen.append(action)
+        return {"ok": True, "action": action}
+
+    secret = "cross-repo-webhook-secret-123456"
+    server = RelayServer(
+        host="127.0.0.1",
+        port=0,
+        gateway_id="gw-webhook",
+        secret=secret,
+        on_usage_webhook=on_usage,
+    )
+    await server.start()
+
+    try:
+        url = f"http://127.0.0.1:{server.bound_port}/relay/usage"
+        target = WebhookTarget(
+            url=url,
+            events=["pre_llm_call", "post_api_request", "post_llm_call"],
+            name="redbot-economy",
+            secret=secret,
+        )
+
+        cu = normalize_usage(
+            {
+                "prompt_tokens": 1500,
+                "completion_tokens": 500,
+                "prompt_tokens_details": {"cached_tokens": 500},
+                "completion_tokens_details": {"reasoning_tokens": 200},
+            },
+            provider="openai",
+            api_mode="chat_completions",
+        )
+        usage_dict = asdict(cu)
+        usage_dict.pop("raw_usage", None)
+        usage_dict["prompt_tokens"] = cu.prompt_tokens
+        usage_dict["total_tokens"] = cu.total_tokens
+
+        deliveries = [
+            _build_delivery(
+                "pre_llm_call",
+                target,
+                _serialize_payload(
+                    "pre_llm_call",
+                    {
+                        "session_id": "sess-real-1",
+                        "turn_id": "turn-real-1",
+                        "platform": "relay",
+                        "sender_id": "42",
+                        "user_message": "ping",
+                    },
+                    "deliv-1",
+                ),
+                "deliv-1",
+            ),
+            _build_delivery(
+                "post_api_request",
+                target,
+                _serialize_payload(
+                    "post_api_request",
+                    {
+                        "session_id": "sess-real-1",
+                        "turn_id": "turn-real-1",
+                        "api_request_id": "req-real-1",
+                        "platform": "relay",
+                        "model": "gpt-4o",
+                        "provider": "openai",
+                        "usage": usage_dict,
+                    },
+                    "deliv-2",
+                ),
+                "deliv-2",
+            ),
+            _build_delivery(
+                "post_llm_call",
+                target,
+                _serialize_payload(
+                    "post_llm_call",
+                    {
+                        "session_id": "sess-real-1",
+                        "turn_id": "turn-real-1",
+                        "platform": "relay",
+                        "model": "gpt-4o",
+                    },
+                    "deliv-3",
+                ),
+                "deliv-3",
+            ),
+        ]
+
+        async with aiohttp.ClientSession() as session:
+            for item in deliveries:
+                async with session.post(url, data=item["body"], headers=item["headers"]) as resp:
+                    assert resp.status == 200
+
+        assert events_seen == ["correlated", "usage_recorded", "settle_now"]
+        assert turn.received_exact_usage is True
+        assert turn.input_tokens == 1000
+        assert turn.cache_read_tokens == 500
+        assert turn.output_tokens == 500
+        assert turn.reasoning_tokens == 200
+        # 1000*2/1000 + 500*4/1000 + 500*0.2/1000 = 2.0 + 2.0 + 0.1 = 4.1 -> ceil 5
+        assert calculate_usage_cost(turn.exact_usage(), policy).credits == 5
+    finally:
+        await server.stop()

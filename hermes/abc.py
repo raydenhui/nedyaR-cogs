@@ -9,6 +9,8 @@ from discord.ext.commands.cog import CogMeta
 from redbot.core.bot import Red
 
 from .discord_bridge import DiscordBridge
+from .economy import EconomyPolicy
+from .economy_bridge import EconomyBridge
 from .mcp_bridge import RedbotMCPBridge
 from .mcp_policy import MCPPolicy
 from .mcp_protocol import MCPServerHandler
@@ -28,6 +30,7 @@ class MixinMeta(ABC):
         self.bot: Red
         self.config: object
         self.media_store: MediaStore
+        self.economy_bridge: EconomyBridge
         self.bridge: DiscordBridge
         self.mcp_bridge: RedbotMCPBridge
         self.mcp_handler: MCPServerHandler
@@ -109,4 +112,24 @@ class MixinMeta(ABC):
         is_owner: Optional[bool] = None,
     ) -> Optional[str]:
         """Resolve the configured Hermes profile name for a DM, guild, or channel."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_guild_economy_policy(self, guild_id: int) -> EconomyPolicy:
+        """Return cached per-guild EconomyPolicy."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def refresh_guild_economy_policy(self, guild_id: int) -> EconomyPolicy:
+        """Reload per-guild EconomyPolicy from Red Config."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_dm_economy_policy(self) -> EconomyPolicy:
+        """Return cached global DM EconomyPolicy."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def refresh_dm_economy_policy(self) -> EconomyPolicy:
+        """Reload global DM EconomyPolicy from Red Config."""
         raise NotImplementedError

@@ -72,6 +72,11 @@ class GuildCommands:
     async def hermes_profile(self, ctx: commands.Context) -> None:
         """Route Discord DMs, servers, and channels to Hermes Agent profiles (bot owner only)."""
 
+    @hermes.group(name="economy", invoke_without_command=True)
+    async def hermes_economy(self, ctx: commands.Context) -> None:
+        """Manage usage-based Redbot Economy billing for Hermes turns."""
+        await self._send_economy_view(ctx)
+
     @hermes.command(name="toggle")
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
@@ -496,6 +501,18 @@ class GuildCommands:
             writes_lbl = "on" if guild_mcp.allow_discord_writes else "off"
             mcp_text = f"Enabled (`{guild_mcp.command_mode}`, writes=`{writes_lbl}`)"
         embed.add_field(name="MCP Status", value=mcp_text, inline=False)
+
+        econ_policy = await self.refresh_guild_economy_policy(ctx.guild.id)
+        if econ_policy.enabled:
+            econ_text = (
+                f"Enabled (mode=`{econ_policy.usage_mode}`, "
+                f"in=`{econ_policy.credits_per_1k_input:g}`/1k, "
+                f"out=`{econ_policy.credits_per_1k_output:g}`/1k, "
+                f"notify=`{econ_policy.notify_mode}`)"
+            )
+        else:
+            econ_text = "Disabled (enable with `[p]hermes economy toggle`)"
+        embed.add_field(name="Economy Billing", value=econ_text, inline=False)
 
         await ctx.send(embed=embed)
 

@@ -53,15 +53,43 @@ class SlashCommands:
             )
             return
 
+        user = interaction.user
+        is_owner = await self.bot.is_owner(user)
+        role_ids = [r.id for r in getattr(user, "roles", ()) or ()] if interaction.guild is not None else ()
+        allowed_econ, refusal, econ_policy = await self.economy_bridge.precheck_turn(
+            user=user,
+            guild=interaction.guild,
+            is_owner=is_owner,
+            role_ids=role_ids,
+            is_command=True,
+            command_text=command_text,
+        )
+        if not allowed_econ:
+            await interaction.response.send_message(refusal, ephemeral=True)
+            return
+
         await interaction.response.defer()
         self.bridge.register_pending_slash_interaction(str(interaction.channel_id), interaction)
         channel = interaction.channel
         profile = await self.resolve_profile_for_scope(
-            user=interaction.user,
+            user=user,
             guild_id=getattr(interaction, "guild_id", None),
             channel_id=getattr(channel, "id", None),
             parent_channel_id=getattr(channel, "parent_id", None),
+            is_owner=is_owner,
         )
+        if econ_policy is not None:
+            self.economy_bridge.register_turn(
+                message_id=interaction.id,
+                user_id=user.id,
+                guild_id=getattr(interaction, "guild_id", None),
+                channel_id=channel.id,
+                profile=profile,
+                prompt_text=command_text,
+                input_chars=len(command_text or ""),
+                policy=econ_policy,
+                user_obj=user,
+            )
         event = self.bridge.build_interaction_command_event(
             interaction, command_text, profile=profile
         )
@@ -191,6 +219,23 @@ class SlashCommands:
             await interaction.response.send_message("You are already inside a thread.", ephemeral=True)
             return
 
+        opening_prompt = message.strip() if message else ""
+        econ_policy = None
+        is_owner = await self.bot.is_owner(interaction.user)
+        if opening_prompt:
+            role_ids = [r.id for r in getattr(interaction.user, "roles", ()) or ()]
+            allowed_econ, refusal, econ_policy = await self.economy_bridge.precheck_turn(
+                user=interaction.user,
+                guild=interaction.guild,
+                is_owner=is_owner,
+                role_ids=role_ids,
+                is_command=False,
+                command_text=opening_prompt,
+            )
+            if not allowed_econ:
+                await interaction.response.send_message(refusal, ephemeral=True)
+                return
+
         await interaction.response.defer()
         thread_name = derive_thread_name(name or message or "Hermes Thread", max_len=100)
         try:
@@ -205,7 +250,7 @@ class SlashCommands:
         self.bridge.register_auto_thread(str(thread.id), thread_name)
         await interaction.followup.send(f"Created thread {thread.mention}.")
 
-        if message and message.strip():
+        if opening_prompt:
             if not self.relay_server.is_connected and not self.relay_server.buffered_only:
                 await thread.send("Hermes gateway is currently disconnected.")
                 return
@@ -216,7 +261,20 @@ class SlashCommands:
                 guild_id=getattr(interaction, "guild_id", None),
                 channel_id=channel.id,
                 parent_channel_id=getattr(channel, "parent_id", None),
+                is_owner=is_owner,
             )
+            if econ_policy is not None:
+                self.economy_bridge.register_turn(
+                    message_id=interaction.id,
+                    user_id=interaction.user.id,
+                    guild_id=getattr(interaction, "guild_id", None),
+                    channel_id=thread.id,
+                    profile=profile,
+                    prompt_text=opening_prompt,
+                    input_chars=len(opening_prompt),
+                    policy=econ_policy,
+                    user_obj=interaction.user,
+                )
             source = {
                 "platform": "discord",
                 "chat_id": str(thread.id),
@@ -236,7 +294,7 @@ class SlashCommands:
             if profile:
                 source["profile"] = profile
             event = {
-                "text": message.strip(),
+                "text": opening_prompt,
                 "message_type": "text",
                 "message_id": str(interaction.id),
                 "source": source,

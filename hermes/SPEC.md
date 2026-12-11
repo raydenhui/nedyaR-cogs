@@ -1,6 +1,6 @@
 # Hermes Red-DiscordBot Cog Specification
 
-Version: 2.2.0
+Version: 2.3.0
 
 ## 1. Overview
 
@@ -25,11 +25,13 @@ The `hermes` cog embeds a native Hermes Agent Relay connector (`gateway/relay/` 
 - `hermes/mcp_policy.py` — Pure `MCPPolicy`, `HARD_BLOCKED_COMMANDS`, fail-closed cog/command evaluation, actor authorization, and recursive secret scrubbing (`scrub_obj`).
 - `hermes/mcp_protocol.py` — Pure JSON-RPC 2.0 Streamable HTTP MCP protocol handler (`MCPServerHandler`) and the 10 Redbot tool schemas (`MCP_TOOLS`).
 - `hermes/mcp_bridge.py` — Redbot live bridge (`RedbotMCPBridge`, `CapturedContext`, `_SyntheticMessage`) providing Discord inspection, command-tree discovery, captured cog command invocation, and guarded Discord write tools.
-- `hermes/relay_server.py` — Embedded `aiohttp.web` server implementing `/relay`, `/relay/media`, `/relay/media/{id}`, `/relay/policy`, `/mcp`, and `/health`.
+- `hermes/economy.py` — Pure `EconomyPolicy`, `TokenUsage`, `CostCalculation`, webhook HMAC verification (`verify_webhook_signature`), cost math (`calculate_usage_cost`), and turn usage correlation (`TurnUsageCorrelator`).
+- `hermes/economy_bridge.py` — Live Redbot `bank` billing bridge (`EconomyBridge`) performing balance pre-checks, per-account locked withdrawals, stat persistence, fallback timers, and user receipts.
+- `hermes/relay_server.py` — Embedded `aiohttp.web` server implementing `/relay`, `/relay/media`, `/relay/media/{id}`, `/relay/policy`, `/relay/usage`, `/mcp`, and `/health`.
 - `hermes/discord_bridge.py` — Translates Discord messages, button/slash interactions, attachments, and history backfill to Relay events and executes Relay outbound ops on Discord channels and threads.
-- `hermes/listener.py` — Discord `on_message` and `on_interaction` listeners driving policy evaluation, eager auto-threading, backfill, and Relay dispatch.
+- `hermes/listener.py` — Discord `on_message` and `on_interaction` listeners driving policy evaluation, Economy pre-checks, eager auto-threading, backfill, and Relay dispatch.
 - `hermes/hermes.py` — Core `Hermes` cog class, Red `Config` schema, policy cache, and Relay lifecycle (`cog_load`, `cog_unload`, `start_relay`, `stop_relay`, `restart_relay`).
-- `hermes/commands/` — Owner Relay & DM configuration (`relay_cmds.py`), owner MCP policy commands (`mcp_cmds.py`), owner multi-profile routing commands (`profile_cmds.py`), admin guild & user DM commands (`guild_cmds.py`), and the `/hermes` `app_commands.Group` (`slash_cmds.py`).
+- `hermes/commands/` — Owner Relay & DM configuration (`relay_cmds.py`), owner MCP policy commands (`mcp_cmds.py`), owner multi-profile routing commands (`profile_cmds.py`), Economy billing commands (`economy_cmds.py`), admin guild & user DM commands (`guild_cmds.py`), and the `/hermes` `app_commands.Group` (`slash_cmds.py`).
 
 ## 3. Relay Wire Contract & Server
 
@@ -37,11 +39,12 @@ The `hermes` cog embeds a native Hermes Agent Relay connector (`gateway/relay/` 
 
 ### Endpoints
 
-- `GET /health` — Unauthenticated JSON status (`ok`, `listening`, `connected`, `platform`, `bot_id`, `gateway_id`, `buffered_count`, `buffered_only`, `manifest_commands`, `advertised_ops`, `mcp_enabled`).
+- `GET /health` — Unauthenticated JSON status (`ok`, `listening`, `connected`, `platform`, `bot_id`, `gateway_id`, `buffered_count`, `buffered_only`, `manifest_commands`, `advertised_ops`, `mcp_enabled`, `usage_webhook_events`).
 - `GET /relay` — Authenticated WebSocket upgrade receiving `outbound` and `ping` frames and sending `hello`, `inbound`, `prompt_response`, `outbound_ack`, `outbound_error`, `pong`, and `shutting_down` newline-delimited JSON frames.
 - `POST /relay/media` — Authenticated HTTP upload storing bytes in `MediaStore` and returning local `url` (`/relay/media/{id}`), `media_id`, and byte size.
 - `GET /relay/media/{id}` — Authenticated HTTP download for stored media items.
 - `POST /relay/policy` — Authenticated HTTP endpoint where Hermes posts gateway-side policy declarations (`requireAddress`, `freeResponseScopes`, etc.).
+- `POST /relay/usage` — Authenticated HTTP webhook endpoint receiving Hermes `hooks.outbound` events (`post_gateway_admission`, `pre_llm_call`, `post_api_request`, `post_llm_call`) signed via `X-Hermes-Signature-256: sha256=<hex>` or `Authorization: Bearer`.
 - `POST /mcp` — Authenticated Streamable HTTP JSON-RPC 2.0 endpoint (`200` JSON response for requests, `202` empty body for notifications, `404` when MCP is disabled).
 - `GET / HEAD /mcp` — Returns `405` with `Allow: POST, DELETE` when enabled (`404` when disabled) so MCP Streamable HTTP preflight checks pass without opening a separate GET SSE stream.
 - `DELETE /mcp` — Authenticated session teardown acknowledgment (`200`).
@@ -101,7 +104,7 @@ The `hello` frame advertises `platform: "discord"` and supported `outbound` oper
 - **`command_mode` defaults to `"allowlist"`** with empty `allowed_cogs` and `allowed_commands`. Modes: `"disabled"`, `"allowlist"`, `"all_safe"`.
 - **`allow_discord_writes` defaults to `False`.** `redbot_send_message`, `redbot_manage_role`, and `redbot_manage_channel` reject calls for that server until `[p]hermes mcp discordwrites on` is enabled there. Relay chat replies and allowlisted cog commands do not require `discordwrites`.
 - **`HARD_BLOCKED_COMMANDS` are always rejected**, even under `all_safe` mode or explicit allowlists (matched by exact name or prefix):
-  `eval`, `debug`, `py`, `repl`, `mock`, `mockmsg`, `su`, `sudo`, `shutdown`, `restart`, `set token`, `set api`, `set owner`, `set addowner`, `set removeowner`, `hermes relay secret`, `hermes relay env`, `hermes mcp`, `hermes profile`.
+  `eval`, `debug`, `py`, `repl`, `mock`, `mockmsg`, `su`, `sudo`, `shutdown`, `restart`, `set token`, `set api`, `set owner`, `set addowner`, `set removeowner`, `hermes relay secret`, `hermes relay env`, `hermes mcp`, `hermes profile`, `hermes economy`.
 - **Actor authorization:** Defaults to Redbot owners only; additional user IDs require `[p]hermes mcp allowactor`.
 - **Secret scrubbing:** `RedbotMCPBridge` scrubs `relay_secret`, `mcp_secret`, and `bot.http.token` from all tool outputs before serialization.
 
@@ -147,6 +150,15 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 
 `new`, `reset`, `model`, `reasoning`, `personality`, `status`, `stop`, `steer`, `queue`, `retry`, `undo`, `compress`, `title`, `resume`, `usage`, `btw`, `bg`, `branch`, `thread`, `sethome`, `approve`, `deny`, `help`, `cmd`.
 
+### Economy Billing (Official Redbot Bank)
+
+- **Fail-closed defaults:** Per-guild (`economy_enabled=False`) and global DM (`dm_economy_enabled=False`) billing start disabled. Bot owners are exempt by default (`exempt_owners=True`), plus configurable exempt users and guild roles. Non-LLM control commands (`/new`, `/reset`, `/status`, `/usage`, `/stop`, `/help`, `/model`, etc.) are free unless `charge_free_commands=True`, while `/btw`, `/bg`, `/queue`, `/steer`, `/retry`, and `/compress` are billed.
+- **Pre-flight balance check:** `EconomyBridge.precheck_turn()` checks `required_balance_for_turn(policy)` (`max(min_balance, base_cost)`) before auto-thread creation and before forwarding the inbound Relay event, rejecting insufficient balances without spawning empty threads.
+- **Usage metering (`auto` | `webhook_only` | `estimate_only`):**
+  - **Primary (exact):** Hermes `hooks.outbound` posts `post_gateway_admission`, `pre_llm_call`, `post_api_request`, and `post_llm_call` to `/relay/usage`. `TurnUsageCorrelator` deduplicates delivery IDs and API request IDs, accumulates multi-step tool-loop token counts, bills `(input_tokens + cache_write_tokens)` at `credits_per_1k_input`, `cache_read_tokens` at `credits_per_1k_cache_read`, and `output_tokens` (which in `CanonicalUsage` already includes `reasoning_tokens`) at `credits_per_1k_output`, and settles cleanly at `post_llm_call`.
+  - **Fallback (estimate):** When webhook telemetry is absent (and `usage_mode != "webhook_only"`), `DiscordBridge` delivery hooks update `sent_message_lengths[message_id]` (replacing rather than summing streaming edits) and settle after a short debounce timer using `ceil(chars / chars_per_token)`.
+- **Bank withdrawal & stats:** Withdrawals are serialized per `(guild_id, user_id)` under an `asyncio.Lock` and clamped to `min(calculated_credits, current_balance)` so balances never go negative. DM billing operates only when `await bank.is_global()` is `True`, and when Bank is global, mutating `[p]hermes economy` commands require bot ownership.
+
 ## 6. Configuration Schema (`Config` ID `8941276531`)
 
 ### Global
@@ -176,6 +188,21 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `profile_guild_default`: `None` (fallback Hermes profile for guilds without an override)
 - `profile_guilds`: `{}` (map of `guild_id` string -> profile name)
 - `profile_channels`: `{}` (map of `channel_id`/`thread_id` string -> profile name)
+- `dm_economy_enabled`: `False` (requires global Red Bank)
+- `dm_economy_base_cost`: `0`
+- `dm_economy_credits_per_1k_input`: `1.0`
+- `dm_economy_credits_per_1k_output`: `4.0`
+- `dm_economy_credits_per_1k_cache_read`: `0.1`
+- `dm_economy_min_charge`: `1`
+- `dm_economy_max_charge`: `0`
+- `dm_economy_min_balance`: `1`
+- `dm_economy_exempt_owners`: `True`
+- `dm_economy_exempt_users`: `[]`
+- `dm_economy_charge_free_commands`: `False`
+- `dm_economy_notify_mode`: `"reply"` (`off` | `reply` | `reaction`)
+- `dm_economy_rounding`: `"ceil"` (`ceil` | `round` | `floor`)
+- `dm_economy_usage_mode`: `"auto"` (`auto` | `webhook_only` | `estimate_only`)
+- `dm_economy_chars_per_token`: `4.0`
 
 ### Guild
 
@@ -212,10 +239,32 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `mcp_default_deliver_to_channel`: `False`
 - `mcp_allowed_actors`: `[]`
 - `mcp_command_timeout`: `15.0`
+- `economy_enabled`: `False`
+- `economy_base_cost`: `0`
+- `economy_credits_per_1k_input`: `1.0`
+- `economy_credits_per_1k_output`: `4.0`
+- `economy_credits_per_1k_cache_read`: `0.1`
+- `economy_min_charge`: `1`
+- `economy_max_charge`: `0`
+- `economy_min_balance`: `1`
+- `economy_exempt_owners`: `True`
+- `economy_exempt_users`: `[]`
+- `economy_exempt_roles`: `[]`
+- `economy_charge_free_commands`: `False`
+- `economy_notify_mode`: `"reply"` (`off` | `reply` | `reaction`)
+- `economy_rounding`: `"ceil"` (`ceil` | `round` | `floor`)
+- `economy_usage_mode`: `"auto"` (`auto` | `webhook_only` | `estimate_only`)
+- `economy_chars_per_token`: `4.0`
+- `economy_total_turns`, `economy_total_credits`, `economy_total_input_tokens`, `economy_total_output_tokens`, `economy_total_cache_read_tokens`, `economy_total_api_calls`: aggregate guild counters
+
+### Member
+
+- `turns`, `credits_spent`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `api_calls`, `last_charged_at`
 
 ### User
 
 - `dm_enabled`: `False`
+- `dm_turns`, `dm_credits_spent`, `dm_input_tokens`, `dm_output_tokens`, `dm_cache_read_tokens`, `dm_api_calls`, `dm_last_charged_at`
 
 ## 7. Commands
 
@@ -278,6 +327,21 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 
 - `[p]hermesdm toggle`
 - `[p]hermesdm view`
+
+### Economy Billing (`[p]hermes economy`)
+
+- `[p]hermes economy view | status` (guild view open to members; DM settings view owner-only)
+- `[p]hermes economy toggle` (owner, or guild admin when Bank is local; DM requires global Bank)
+- `[p]hermes economy rates <input_per_1k> <output_per_1k> [cache_read_per_1k]`
+- `[p]hermes economy base <credits>` / `mincharge <credits>` / `maxcharge <credits>` / `minbalance <credits>`
+- `[p]hermes economy notify <off|reply|reaction>`
+- `[p]hermes economy mode <auto|webhook_only|estimate_only>`
+- `[p]hermes economy rounding <ceil|round|floor>`
+- `[p]hermes economy exemptowners <on|off>` / `freecommands <on|off>`
+- `[p]hermes economy exemptuser | unexemptuser <user>` / `exemptrole | unexemptrole <role>`
+- `[p]hermes economy usage [member]`
+- `[p]hermes economy resetstats [member]`
+- `[p]hermes economy guide` (owner-only)
 
 ## 8. Security & Privacy
 

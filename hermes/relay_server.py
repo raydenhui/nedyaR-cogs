@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable, Optional
 from aiohttp import WSMsgType, web
 
 from .auth import verify_bearer
+from .economy import verify_webhook_signature
 from .media_store import MediaError, MediaStore, MediaTooLargeError
 from .protocol import (
     SUPPORTED_OPS,
@@ -30,6 +31,7 @@ MAX_BUFFERED_EVENTS = 100
 
 OutboundCallback = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 MCPCallback = Callable[[Any], Awaitable[Optional[dict[str, Any]]]]
+UsageWebhookCallback = Callable[[dict[str, Any]], Awaitable[Optional[dict[str, Any]]]]
 
 
 class RelayServer:
@@ -46,6 +48,7 @@ class RelayServer:
         media_store: Optional[MediaStore] = None,
         on_outbound: Optional[OutboundCallback] = None,
         on_mcp: Optional[MCPCallback] = None,
+        on_usage_webhook: Optional[UsageWebhookCallback] = None,
         mcp_enabled: bool = True,
         mcp_secret: Optional[str] = None,
         label: str = "Discord (Redbot)",
@@ -58,6 +61,7 @@ class RelayServer:
         self.media_store = media_store if media_store is not None else MediaStore()
         self._on_outbound = on_outbound
         self._on_mcp = on_mcp
+        self._on_usage_webhook = on_usage_webhook
         self.mcp_enabled = bool(mcp_enabled)
         self.mcp_secret = mcp_secret
         self.label = label
@@ -74,6 +78,7 @@ class RelayServer:
         self._buffer: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._command_manifest: list[dict[str, Any]] = []
         self._last_policy: Optional[dict[str, Any]] = None
+        self._usage_webhook_count: int = 0
 
     @property
     def is_listening(self) -> bool:
@@ -109,6 +114,10 @@ class RelayServer:
     def last_policy(self) -> Optional[dict[str, Any]]:
         return dict(self._last_policy) if self._last_policy is not None else None
 
+    @property
+    def usage_webhook_count(self) -> int:
+        return self._usage_webhook_count
+
     def update_credentials(
         self,
         *,
@@ -128,6 +137,9 @@ class RelayServer:
 
     def set_mcp_handler(self, handler: Optional[MCPCallback]) -> None:
         self._on_mcp = handler
+
+    def set_usage_webhook_handler(self, handler: Optional[UsageWebhookCallback]) -> None:
+        self._on_usage_webhook = handler
 
     def update_mcp(
         self,
@@ -149,6 +161,7 @@ class RelayServer:
         app.router.add_post("/relay/media", self._handle_media_upload)
         app.router.add_get("/relay/media/{media_id}", self._handle_media_download)
         app.router.add_post("/relay/policy", self._handle_policy)
+        app.router.add_post("/relay/usage", self._handle_usage_webhook)
         app.router.add_post("/mcp", self._handle_mcp_post)
         app.router.add_get("/mcp", self._handle_mcp_method_not_allowed)
         app.router.add_delete("/mcp", self._handle_mcp_delete)
@@ -392,6 +405,57 @@ class RelayServer:
         self._last_policy = payload
         return web.json_response({"ok": True}, status=200)
 
+    def _check_webhook_auth(self, raw_body: bytes, request: web.Request) -> Optional[web.Response]:
+        sig = request.headers.get("X-Hermes-Signature-256")
+        if verify_webhook_signature(raw_body, sig, (self.secret, self.mcp_secret)):
+            return None
+
+        auth_header = request.headers.get("Authorization") or ""
+        scheme, _, token = auth_header.partition(" ")
+        raw_token = token.strip()
+        if scheme.lower() == "bearer" and raw_token:
+            for static_secret in (self.secret, self.mcp_secret):
+                if static_secret and hmac.compare_digest(raw_token, static_secret):
+                    return None
+            if verify_bearer(
+                auth_header,
+                self.secret,
+                expected_gateway_id=self.gateway_id or None,
+            ).ok:
+                return None
+
+        return web.json_response({"error": "unauthorized"}, status=401)
+
+    async def _handle_usage_webhook(self, request: web.Request) -> web.Response:
+        try:
+            raw_body = await request.read()
+        except web.HTTPRequestEntityTooLarge:
+            return web.json_response({"error": "payload too large"}, status=413)
+
+        denied = self._check_webhook_auth(raw_body, request)
+        if denied is not None:
+            return denied
+
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            return web.json_response({"error": "invalid json"}, status=400)
+        if not isinstance(payload, dict):
+            return web.json_response({"error": "expected object"}, status=400)
+
+        self._usage_webhook_count += 1
+        result: Optional[dict[str, Any]] = None
+        if self._on_usage_webhook is not None:
+            try:
+                result = await self._on_usage_webhook(payload)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Usage webhook handler failed")
+                return web.json_response({"error": "usage handler failed"}, status=500)
+
+        return web.json_response(result if isinstance(result, dict) else {"ok": True}, status=200)
+
     def _check_mcp_auth(self, request: web.Request) -> Optional[web.Response]:
         if not self.mcp_enabled or self._on_mcp is None:
             return web.json_response({"error": "mcp disabled"}, status=404)
@@ -452,5 +516,6 @@ class RelayServer:
                 "manifest_commands": len(self._command_manifest),
                 "advertised_ops": list(SUPPORTED_OPS),
                 "mcp_enabled": bool(self.mcp_enabled and self._on_mcp is not None),
+                "usage_webhook_events": self._usage_webhook_count,
             }
         )
