@@ -15,6 +15,11 @@ import discord
 from discord.ext import commands
 from discord.ext.commands.view import StringView
 
+try:
+    from redbot.core.commands import Context as _BaseContext
+except ImportError:  # pragma: no cover
+    _BaseContext = commands.Context
+
 from .mcp_policy import (
     MCPPolicy,
     evaluate_mcp_command,
@@ -309,7 +314,7 @@ class _SyntheticMessage:
         return self
 
 
-class CapturedContext(commands.Context):
+class CapturedContext(_BaseContext):
     """Redbot ``commands.Context`` subclass that captures replies and prevents interactive hangs."""
 
     def __init__(self, **attrs: Any) -> None:
@@ -365,12 +370,13 @@ class CapturedContext(commands.Context):
 
         if self.deliver_to_channel:
             send_kwargs = dict(kwargs)
+            send_kwargs.pop("ephemeral", None)
             if text is not None:
                 send_kwargs["content"] = text
             for opt in ("embed", "embeds", "file", "files", "view"):
                 if opt in send_kwargs and send_kwargs[opt] is None:
                     send_kwargs.pop(opt)
-            return await super().send(**send_kwargs)
+            return await self.channel.send(**send_kwargs)
 
         # Prevent Redbot SimpleMenu / View loops from blocking until timeout in silent capture mode.
         if view is not None:
@@ -609,8 +615,8 @@ class RedbotMCPBridge:
             {
                 "ok": True,
                 "bot": {
-                    "id": str(bot_user.id) if bot_user else None,
-                    "name": str(bot_user.name) if bot_user else None,
+                    "id": str(getattr(bot_user, "id", "")) if bot_user else None,
+                    "name": getattr(bot_user, "name", None) if bot_user else None,
                     "owner_ids": [str(oid) for oid in owner_ids],
                 },
                 "loaded_cogs": sorted((getattr(self.bot, "cogs", {}) or {}).keys()),
@@ -968,6 +974,8 @@ class RedbotMCPBridge:
         policy = self._get_mcp_policy()
         if not policy.enabled:
             return {"ok": False, "error": "MCP endpoint is disabled."}, True
+        if getattr(self.bot, "user", None) is None:
+            return {"ok": False, "error": "Redbot is not ready yet (bot user unavailable)."}, True
 
         raw_command = str(args.get("command") or "").strip()
         if not raw_command:
@@ -1086,7 +1094,17 @@ class RedbotMCPBridge:
         error_type: Optional[str] = None
         try:
             await ctx.command.can_run(ctx)
-            await asyncio.wait_for(ctx.command.invoke(ctx), timeout=timeout)
+            invoke_task = asyncio.create_task(ctx.command.invoke(ctx))
+            _, pending = await asyncio.wait({invoke_task}, timeout=timeout)
+            if pending:
+                invoke_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await invoke_task
+                timed_out = True
+                error_type = "TimeoutError"
+                error_msg = f"Command timed out after {timeout:.1f}s"
+            else:
+                invoke_task.result()
         except asyncio.TimeoutError:
             timed_out = True
             error_type = "TimeoutError"
