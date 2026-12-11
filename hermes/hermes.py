@@ -1,34 +1,63 @@
-import asyncio
+"""Core Hermes cog connecting Red-DiscordBot to Hermes Gateway via Relay."""
+
+from __future__ import annotations
+
 import logging
-import uuid
-from typing import Optional
+from collections import OrderedDict
+from typing import Iterable
 
 import discord
 from redbot.core import Config, commands
 from redbot.core.bot import Red
 
 from .abc import CompositeMetaClass
-from .api import HermesClient, build_payload, extract_text
 from .commands import HermesCommands
+from .discord_bridge import DiscordBridge
 from .listener import HermesListener
+from .media_store import MediaStore
+from .policy import DMPolicy, GuildPolicy, is_user_authorized_dm, is_user_authorized_guild
+from .relay_server import RelayServer
 
 log = logging.getLogger("red.nedyar.hermes")
 
-DEFAULT_GLOBAL = {
-    "url": None,
-    "key": None,
+DEFAULT_GLOBAL: dict[str, object] = {
+    "relay_host": "127.0.0.1",
+    "relay_port": 42356,
+    "relay_gateway_id": "gw-redbot",
+    "relay_secret": None,
+    "relay_autostart": True,
+    "dm_policy": "allowlist",
+    "dm_allowed_users": [],
+    "dm_allowed_roles": [],
 }
 
-DEFAULT_GUILD = {
-    "channel": None,
+DEFAULT_GUILD: dict[str, object] = {
     "enabled": False,
-    "mode": "all",
-    "conversation": None,
+    "require_mention": True,
+    "thread_require_mention": False,
+    "ignore_other_mentions": True,
+    "allowed_channels": [],
+    "free_response_channels": [],
+    "ignored_channels": [],
+    "auto_thread": True,
+    "free_response_auto_thread": False,
+    "no_thread_channels": [],
+    "history_backfill": True,
+    "history_backfill_limit": 20,
+    "reactions": True,
+    "reply_to_mode": "first",
+    "allow_bots": "none",
+    "allow_all_users": False,
+    "allowed_users": [],
+    "allowed_roles": [],
+    "allow_mention_everyone": False,
+    "allow_mention_roles": False,
+    "allow_mention_users": True,
+    "allow_mention_replied_user": True,
 }
 
-DEFAULT_USER = {
-    "enabled": False,
-    "conversation": None,
+DEFAULT_USER: dict[str, object] = {
+    "dm_enabled": False,
 }
 
 
@@ -38,69 +67,150 @@ class Hermes(
     commands.Cog,
     metaclass=CompositeMetaClass,
 ):
-    """Link a Hermes agent API server to a Discord text channel."""
+    """Native Hermes Agent Discord connector embedded in Red-DiscordBot."""
 
-    def __init__(self, bot: Red):
+    def __init__(self, bot: Red) -> None:
+        super().__init__()
         self.bot = bot
         self.config = Config.get_conf(self, identifier=8941276531, force_registration=True)
         self.config.register_global(**DEFAULT_GLOBAL)
         self.config.register_guild(**DEFAULT_GUILD)
         self.config.register_user(**DEFAULT_USER)
-        self._client: Optional[HermesClient] = None
-        self._locks: dict = {}
 
-    @property
-    def api(self) -> Optional[HermesClient]:
-        """Return the active Hermes API client, or None when not created yet"""
-        return self._client
+        self._guild_policies: dict[int, GuildPolicy] = {}
+        self._seen_message_ids: OrderedDict[int, None] = OrderedDict()
+        self.media_store = MediaStore()
+        self.bridge = DiscordBridge(
+            bot=bot,
+            media_store=self.media_store,
+            get_guild_policy=self.get_guild_policy,
+        )
+        self.relay_server = RelayServer(
+            media_store=self.media_store,
+            on_outbound=self.bridge.execute_outbound,
+        )
 
-    async def cog_unload(self):
-        if self._client:
-            await self._client.close()
+    async def cog_load(self) -> None:
+        all_guilds = await self.config.all_guilds()
+        for gid, data in all_guilds.items():
+            self._guild_policies[int(gid)] = GuildPolicy.from_mapping(data)
 
-    async def _get_client(self) -> HermesClient:
-        """Return the cached client, creating it from current settings if needed"""
-        if self._client is None:
-            self._client = HermesClient(
-                url=await self.config.url(),
-                key=await self.config.key(),
+        bot_id = str(self.bot.user.id) if getattr(self.bot, "user", None) else ""
+        if bot_id:
+            self.relay_server.update_credentials(bot_id=bot_id)
+
+        autostart = await self.config.relay_autostart()
+        secret = await self.config.relay_secret()
+        if autostart and secret:
+            try:
+                await self.start_relay()
+            except Exception:
+                log.exception("Failed auto-starting Hermes Relay server")
+        elif autostart and not secret:
+            log.warning(
+                "Hermes Relay secret is not configured yet. Run `[p]hermes relay secret generate` to enable Relay."
             )
-        return self._client
 
-    async def _reset_client(self):
-        """Drop the cached client so the next request rebuilds it from settings"""
-        if self._client:
-            await self._client.close()
-            self._client = None
+    async def cog_unload(self) -> None:
+        await self.stop_relay()
+        await self.bridge.close()
 
-    async def get_reply(self, guild_id: int, text: str) -> str:
-        """Send text to the Hermes agent and return the reply text"""
-        client = await self._get_client()
-        conversation = await self.config.guild_from_id(guild_id).conversation()
-        if not conversation:
-            conversation = await self.reset_conversation(guild_id)
-        data = await client.responses(build_payload(text, conversation))
-        return extract_text(data)
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        if getattr(self.bot, "user", None):
+            self.relay_server.update_credentials(bot_id=str(self.bot.user.id))
 
-    async def reset_conversation(self, guild) -> str:
-        """Start a new conversation for the guild and return its name"""
-        guild_id = guild.id if hasattr(guild, "id") else guild
-        conversation = f"discord-{guild_id}-{uuid.uuid4().hex[:12]}"
-        await self.config.guild_from_id(guild_id).conversation.set(conversation)
-        return conversation
+    async def start_relay(self) -> None:
+        """Apply current global config and start the Relay server."""
+        host = await self.config.relay_host()
+        port = int(await self.config.relay_port())
+        gateway_id = await self.config.relay_gateway_id()
+        secret = await self.config.relay_secret()
+        if not secret:
+            raise RuntimeError("Relay secret is not configured. Run `[p]hermes relay secret generate` first.")
+        bot_id = str(self.bot.user.id) if getattr(self.bot, "user", None) else ""
+        self.relay_server.host = str(host)
+        self.relay_server.port = port
+        self.relay_server.update_credentials(
+            gateway_id=str(gateway_id or ""),
+            secret=str(secret),
+            bot_id=bot_id,
+        )
+        await self.relay_server.start()
 
-    async def get_dm_reply(self, user_id: int, text: str) -> str:
-        """Send text to the Hermes agent on behalf of a user and return the reply text"""
-        client = await self._get_client()
-        conversation = await self.config.user_from_id(user_id).conversation()
-        if not conversation:
-            conversation = await self.reset_dm_conversation(user_id)
-        data = await client.responses(build_payload(text, conversation))
-        return extract_text(data)
+    async def stop_relay(self) -> None:
+        """Stop the Relay server if running."""
+        await self.relay_server.stop()
 
-    async def reset_dm_conversation(self, user) -> str:
-        """Start a new personal conversation for the user and return its name"""
-        user_id = user.id if hasattr(user, "id") else user
-        conversation = f"discord-dm-{user_id}-{uuid.uuid4().hex[:12]}"
-        await self.config.user_from_id(user_id).conversation.set(conversation)
-        return conversation
+    async def restart_relay(self) -> None:
+        """Restart the Relay server to apply new bind settings or credentials."""
+        await self.stop_relay()
+        await self.start_relay()
+
+    def get_guild_policy(self, guild_id: int) -> GuildPolicy:
+        """Return cached GuildPolicy for ``guild_id``."""
+        return self._guild_policies.get(int(guild_id), GuildPolicy())
+
+    async def refresh_guild_policy(self, guild_id: int) -> GuildPolicy:
+        """Reload GuildPolicy for ``guild_id`` from Red Config."""
+        data = await self.config.guild_from_id(guild_id).all()
+        policy = GuildPolicy.from_mapping(data)
+        self._guild_policies[int(guild_id)] = policy
+        return policy
+
+    async def get_dm_policy(self) -> DMPolicy:
+        """Load global DMPolicy from Red Config."""
+        data = await self.config.all()
+        return DMPolicy.from_mapping(data)
+
+    def get_mutual_role_ids(self, user: discord.abc.User) -> Iterable[int]:
+        """Collect role IDs held by ``user`` across mutual guilds for DM allowlist checks."""
+        roles: set[int] = set()
+        for guild in getattr(user, "mutual_guilds", ()) or ():
+            member = guild.get_member(user.id)
+            if member is not None:
+                roles.update(r.id for r in getattr(member, "roles", ()) or ())
+        return roles
+
+    async def is_interaction_authorized(self, interaction: discord.Interaction) -> tuple[bool, str]:
+        """Check whether ``interaction.user`` may invoke Hermes in this channel/DM."""
+        user = interaction.user
+        is_owner = await self.bot.is_owner(user)
+
+        if interaction.guild is None:
+            dm_policy = await self.get_dm_policy()
+            opted_in = bool(await self.config.user(user).dm_enabled())
+            mutual_roles = self.get_mutual_role_ids(user) if dm_policy.allowed_roles else ()
+            if is_user_authorized_dm(
+                user.id,
+                mutual_roles,
+                is_owner=is_owner,
+                user_opted_in=opted_in,
+                policy=dm_policy,
+            ):
+                return True, ""
+            return False, "You are not authorized to use Hermes in DMs."
+
+        policy = await self.refresh_guild_policy(interaction.guild.id)
+        if not policy.enabled:
+            return False, "Hermes is disabled in this server."
+
+        channel = interaction.channel
+        channel_id = channel.id
+        parent_id = getattr(channel, "parent_id", None)
+
+        if channel_id in policy.ignored_channels or (
+            parent_id is not None and parent_id in policy.ignored_channels
+        ):
+            return False, "Hermes is ignored in this channel."
+
+        if policy.allowed_channels and (
+            channel_id not in policy.allowed_channels
+            and (parent_id is None or parent_id not in policy.allowed_channels)
+        ):
+            return False, "This channel is not enabled for Hermes."
+
+        role_ids = [r.id for r in getattr(user, "roles", ()) or ()]
+        if not is_user_authorized_guild(user.id, role_ids, is_owner=is_owner, policy=policy):
+            return False, "You are not authorized to use Hermes in this server."
+        return True, ""

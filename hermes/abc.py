@@ -1,45 +1,63 @@
+"""Typing contract for the composite Hermes Redbot cog."""
+
+from __future__ import annotations
+
 from abc import ABC, ABCMeta, abstractmethod
 
 from discord.ext.commands.cog import CogMeta
 from redbot.core.bot import Red
 
+from .discord_bridge import DiscordBridge
+from .media_store import MediaStore
+from .policy import DMPolicy, GuildPolicy
+from .relay_server import RelayServer
+
 
 class CompositeMetaClass(CogMeta, ABCMeta):
-    """Type detection"""
+    """Combined metaclass for Redbot cogs using ABC mixins."""
 
 
 class MixinMeta(ABC):
-    """Type hinting for the composite cog"""
+    """Type-hinting contract shared across Hermes cog mixins."""
 
-    def __init__(self, *_args):
+    def __init__(self, *_args) -> None:
         self.bot: Red
-        self.config
-        self.api
+        self.config: object
+        self.media_store: MediaStore
+        self.bridge: DiscordBridge
+        self.relay_server: RelayServer
 
-    @property
-    def config(self):
-        raise NotImplementedError
-
-    @property
-    def api(self):
+    @abstractmethod
+    async def start_relay(self) -> None:
+        """Start the embedded Relay server with current config."""
         raise NotImplementedError
 
     @abstractmethod
-    async def get_reply(self, guild_id: int, text: str) -> str:
-        """Send text to the Hermes agent and return the reply text"""
+    async def stop_relay(self) -> None:
+        """Stop the embedded Relay server."""
         raise NotImplementedError
 
     @abstractmethod
-    async def get_dm_reply(self, user_id: int, text: str) -> str:
-        """Send text to the Hermes agent on behalf of a user and return the reply text"""
+    async def restart_relay(self) -> None:
+        """Restart the embedded Relay server to apply new bind settings."""
         raise NotImplementedError
 
     @abstractmethod
-    async def reset_conversation(self, guild_id: int) -> str:
-        """Start a new conversation for the guild and return its name"""
+    def get_guild_policy(self, guild_id: int) -> GuildPolicy:
+        """Return cached GuildPolicy for ``guild_id``."""
         raise NotImplementedError
 
     @abstractmethod
-    async def reset_dm_conversation(self, user_id: int) -> str:
-        """Start a new personal conversation for the user and return its name"""
+    async def refresh_guild_policy(self, guild_id: int) -> GuildPolicy:
+        """Reload GuildPolicy for ``guild_id`` from Red Config."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_dm_policy(self) -> DMPolicy:
+        """Load global DMPolicy from Red Config."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def is_interaction_authorized(self, interaction) -> tuple[bool, str]:
+        """Validate guild/DM user and channel permissions for an interaction."""
         raise NotImplementedError

@@ -1,10 +1,18 @@
-import discord
-from redbot.core import commands
+"""Composite command mixin for the Hermes cog."""
+
+from __future__ import annotations
 
 from ..abc import CompositeMetaClass
-from .api_cmds import ApiCommands
 from .guild_cmds import DMCommands, GuildCommands
+from .relay_cmds import RelayCommands
+from .slash_cmds import SlashCommands
 
 
-class HermesCommands(ApiCommands, GuildCommands, DMCommands, metaclass=CompositeMetaClass):
-    """Subclass all command classes"""
+class HermesCommands(
+    RelayCommands,
+    GuildCommands,
+    DMCommands,
+    SlashCommands,
+    metaclass=CompositeMetaClass,
+):
+    """Subclass all prefix and slash command mixins."""
