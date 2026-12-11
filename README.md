@@ -1,5 +1,10 @@
 # nedyaR-cogs
 
+[![CI](https://github.com/raydenhui/nedyaR-cogs/actions/workflows/ci.yml/badge.svg)](https://github.com/raydenhui/nedyaR-cogs/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.11%2B-3776ab.svg)](https://www.python.org/)
+[![Red-DiscordBot](https://img.shields.io/badge/Red--DiscordBot-v3.5%2B-red.svg)](https://github.com/Cog-Creators/Red-DiscordBot)
+
 A collection of cogs for [Red-DiscordBot](https://github.com/Cog-Creators/Red-DiscordBot) v3.5+.
 
 ## Installing Cogs
@@ -19,7 +24,7 @@ Replace `[p]` with your bot's command prefix (for example `!`) and `<cog>` with 
 
 | Cog | Description | Requirements | Docs |
 | --- | --- | --- | --- |
-| `hermes` | Native [Hermes Agent](https://hermes-agent.nousresearch.com/) Discord integration (Relay WebSocket/HTTP + embedded MCP server for Redbot cog control) | None | [README](hermes/README.md) · [SPEC](hermes/SPEC.md) |
+| `hermes` | Native [Hermes Agent](https://hermes-agent.nousresearch.com/) Discord integration (Relay WebSocket/HTTP, embedded MCP cog control, multi-profile routing, and Economy usage billing) | None | [README](hermes/README.md) · [SPEC](hermes/SPEC.md) |
 | `fcfinance` | FFXIV Free Company treasury ledger sync with Google Sheets (`Astrovalian Finance Report` schema) | `cryptography` | [README](fcfinance/README.md) · [SPEC](fcfinance/SPEC.md) |
 
 ## Development

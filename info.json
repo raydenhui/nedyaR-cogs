@@ -1,0 +1,16 @@
+{
+    "author": [
+        "nedyaR"
+    ],
+    "name": "nedyaR-cogs",
+    "short": "A collection of cogs for Red-DiscordBot v3.5+.",
+    "description": "A collection of cogs for Red-DiscordBot v3.5+, including native Hermes Agent Discord Relay/MCP integration and FFXIV Free Company Google Sheets finance tracking.",
+    "install_msg": "Thanks for adding nedyaR-cogs! Install a cog with `[p]cog install nedyaR-cogs <cog>` (see `[p]repo info nedyaR-cogs` or the repository README for available cogs and setup guides).",
+    "tags": [
+        "redbot",
+        "cogs",
+        "hermes",
+        "mcp",
+        "ffxiv"
+    ]
+}
