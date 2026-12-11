@@ -199,7 +199,7 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `dm_economy_exempt_owners`: `True`
 - `dm_economy_exempt_users`: `[]`
 - `dm_economy_charge_free_commands`: `False`
-- `dm_economy_notify_mode`: `"reply"` (`off` | `reply` | `reaction`)
+- `dm_economy_notify_mode`: `"reply"` (`off` | `reply` | `reaction` | `dm` | `button`)
 - `dm_economy_rounding`: `"ceil"` (`ceil` | `round` | `floor`)
 - `dm_economy_usage_mode`: `"auto"` (`auto` | `webhook_only` | `estimate_only`)
 - `dm_economy_chars_per_token`: `4.0`
@@ -251,7 +251,7 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `economy_exempt_users`: `[]`
 - `economy_exempt_roles`: `[]`
 - `economy_charge_free_commands`: `False`
-- `economy_notify_mode`: `"reply"` (`off` | `reply` | `reaction`)
+- `economy_notify_mode`: `"reply"` (`off` | `reply` | `reaction` | `dm` | `button`)
 - `economy_rounding`: `"ceil"` (`ceil` | `round` | `floor`)
 - `economy_usage_mode`: `"auto"` (`auto` | `webhook_only` | `estimate_only`)
 - `economy_chars_per_token`: `4.0`
@@ -334,7 +334,7 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `[p]hermes economy toggle` (owner, or guild admin when Bank is local; DM requires global Bank)
 - `[p]hermes economy rates <input_per_1k> <output_per_1k> [cache_read_per_1k]`
 - `[p]hermes economy base <credits>` / `mincharge <credits>` / `maxcharge <credits>` / `minbalance <credits>`
-- `[p]hermes economy notify <off|reply|reaction>`
+- `[p]hermes economy notify <off|reply|reaction|dm|button>`
 - `[p]hermes economy mode <auto|webhook_only|estimate_only>`
 - `[p]hermes economy rounding <ceil|round|floor>`
 - `[p]hermes economy exemptowners <on|off>` / `freecommands <on|off>`

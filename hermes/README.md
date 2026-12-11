@@ -122,12 +122,13 @@ See [SPEC.md](SPEC.md) for the full specification.
    [p]hermes economy toggle
    [p]hermes economy rates 1 4 0.1      # credits per 1k input, output, cached-read tokens
    [p]hermes economy minbalance 5        # minimum balance required before calling Hermes
-   [p]hermes economy notify reply        # off | reply (compact receipt) | reaction (🪙)
+   [p]hermes economy notify reply        # off | reply | reaction | dm | button
    [p]hermes economy view
    [p]hermes economy usage
    ```
 
    - **Exemptions & free commands:** Bot owners are exempt by default (`[p]hermes economy exemptowners on|off`), alongside configurable exempt users (`exemptuser`) and roles (`exemptrole`). Non-LLM control commands (`/status`, `/usage`, `/new`, `/reset`, `/stop`, `/help`, `/model`, etc.) are free by default (`[p]hermes economy freecommands on|off`).
+   - **Private receipts & balances (`dm` and `button`):** `[p]hermes economy notify dm` sends each charge receipt privately to the user's DM with a jump link (falling back to a `🪙` reaction if DMs are closed). `[p]hermes economy notify button` posts a compact **View receipt** button that reveals an "Only you can see this" ephemeral receipt locked to the charged user. In both private modes, insufficient-balance warnings are also DM'd first and never leak the user's balance in public channels.
    - **Metering modes (`[p]hermes economy mode auto|webhook_only|estimate_only`):** By default (`auto`), billing automatically estimates token usage from Relay message lengths (~4 chars/token) unless exact provider token telemetry arrives via Hermes outbound webhooks (`POST /relay/usage`). Run `[p]hermes economy guide` for the `hooks.outbound` snippet to add to Hermes `config.yaml`.
    - **Red Bank global vs local:** When Red Bank is local (`per-server`), guild admins (`manage_guild` / bot admins) or bot owners can manage server Economy billing; DMs do not have server bank accounts so DM billing only runs when Red Bank is set to global (managed by bot owners only).
 
@@ -165,7 +166,7 @@ See [SPEC.md](SPEC.md) for the full specification.
 | `[p]hermes economy view \| toggle` | All / Manager | Show Economy billing settings, or enable/disable billing |
 | `[p]hermes economy rates <in> <out> [cache]` | Manager | Set credits per 1k input, output, and cached-read tokens |
 | `[p]hermes economy base \| mincharge \| maxcharge \| minbalance <n>` | Manager | Set flat base fee, charge clamp, and required balance |
-| `[p]hermes economy notify <off\|reply\|reaction>` | Manager | Configure post-turn charge receipt notification style |
+| `[p]hermes economy notify <off\|reply\|reaction\|dm\|button>` | Manager | Configure post-turn charge receipt notification style |
 | `[p]hermes economy mode <auto\|webhook_only\|estimate_only>` | Manager | Configure exact webhook vs char-estimate metering |
 | `[p]hermes economy rounding <ceil\|round\|floor>` | Manager | Configure credit rounding mode |
 | `[p]hermes economy exemptowners \| freecommands <on\|off>` | Manager | Toggle bot-owner exemption and free control commands |

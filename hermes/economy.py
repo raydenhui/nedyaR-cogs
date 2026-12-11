@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import math
+import re
 import time
 import uuid
 from collections import OrderedDict
@@ -14,9 +15,14 @@ from typing import Any, Iterable, Mapping, Optional
 from .policy import normalize_profile_name
 from .protocol import parse_typed_command
 
-VALID_NOTIFY_MODES: tuple[str, ...] = ("off", "reply", "reaction")
+VALID_NOTIFY_MODES: tuple[str, ...] = ("off", "reply", "reaction", "dm", "button")
+PRIVATE_NOTIFY_MODES: frozenset[str] = frozenset({"dm", "button"})
 VALID_ROUNDING_MODES: tuple[str, ...] = ("ceil", "round", "floor")
 VALID_USAGE_MODES: tuple[str, ...] = ("auto", "webhook_only", "estimate_only")
+
+_RECEIPT_ID_RE = re.compile(r"^[a-f0-9]{16,32}$")
+_MAX_STORED_RECEIPTS = 512
+_RECEIPT_TTL_SECONDS = 86400.0
 
 FREE_HERMES_COMMANDS: frozenset[str] = frozenset(
     {
@@ -439,6 +445,93 @@ def extract_webhook_usage(payload: Mapping[str, Any]) -> Optional[TokenUsage]:
     )
 
 
+def is_private_notify_mode(notify_mode: str) -> bool:
+    """Return True when ``notify_mode`` keeps charge receipts and balances private."""
+    return str(notify_mode or "").strip().lower() in PRIVATE_NOTIFY_MODES
+
+
+def encode_receipt_token(receipt_id: str) -> str:
+    """Encode a private Economy receipt button token ``he1:<receipt_id>``."""
+    rid = str(receipt_id or "").strip().lower()
+    if not _RECEIPT_ID_RE.match(rid):
+        raise ValueError("receipt_id must match [a-f0-9]{16,32}")
+    return f"he1:{rid}"
+
+
+def decode_receipt_token(custom_id: Optional[str]) -> Optional[str]:
+    """Decode ``he1:<receipt_id>``, returning ``None`` for foreign or invalid IDs."""
+    if not custom_id or len(custom_id) > 40:
+        return None
+    prefix, sep, rid = custom_id.partition(":")
+    if not sep or prefix != "he1" or not _RECEIPT_ID_RE.match(rid):
+        return None
+    return rid
+
+
+@dataclass(frozen=True)
+class EconomyReceipt:
+    """Stored private Economy charge receipt served via ephemeral button interaction."""
+
+    receipt_id: str
+    user_id: int
+    guild_id: Optional[int]
+    channel_id: int
+    notice_text: str
+    created_at: float
+
+
+class ReceiptStore:
+    """Bounded FIFO + TTL in-memory store for private Economy receipt button clicks."""
+
+    def __init__(
+        self,
+        *,
+        max_items: int = _MAX_STORED_RECEIPTS,
+        ttl_seconds: float = _RECEIPT_TTL_SECONDS,
+    ) -> None:
+        self._max_items = max(1, int(max_items))
+        self._ttl_seconds = max(0.0, float(ttl_seconds))
+        self._items: OrderedDict[str, EconomyReceipt] = OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def _sweep_expired(self, now: float) -> None:
+        if self._ttl_seconds <= 0:
+            return
+        expired = [
+            rid
+            for rid, item in self._items.items()
+            if (now - item.created_at) >= self._ttl_seconds
+        ]
+        for rid in expired:
+            self._items.pop(rid, None)
+
+    def put(self, receipt: EconomyReceipt, *, now: Optional[float] = None) -> None:
+        """Store ``receipt``, pruning expired entries and evicting oldest above capacity."""
+        ts = time.monotonic() if now is None else float(now)
+        self._sweep_expired(ts)
+        self._items[receipt.receipt_id] = receipt
+        self._items.move_to_end(receipt.receipt_id)
+        while len(self._items) > self._max_items:
+            self._items.popitem(last=False)
+
+    def get(self, receipt_id: str, *, now: Optional[float] = None) -> Optional[EconomyReceipt]:
+        """Return ``receipt_id`` if present and unexpired, otherwise ``None``."""
+        ts = time.monotonic() if now is None else float(now)
+        item = self._items.get(receipt_id)
+        if item is None:
+            return None
+        if self._ttl_seconds > 0 and (ts - item.created_at) >= self._ttl_seconds:
+            self._items.pop(receipt_id, None)
+            return None
+        return item
+
+    def clear(self) -> None:
+        """Remove all stored receipts."""
+        self._items.clear()
+
+
 def format_charge_notice(
     *,
     charged: int,
@@ -446,8 +539,11 @@ def format_charge_notice(
     balance: int,
     currency: str,
     usage: TokenUsage,
+    subtext: bool = True,
+    context_label: str = "",
+    context_url: str = "",
 ) -> str:
-    """Format a compact Discord subtext receipt line for a settled turn."""
+    """Format a compact Discord receipt line for a settled turn."""
     curr = currency or "credits"
     if usage.source == "estimate":
         token_part = f"est ~{usage.input_tokens:,} in / {usage.output_tokens:,} out tokens"
@@ -460,7 +556,36 @@ def format_charge_notice(
     else:
         charge_part = f"Charged **{charged:,} {curr}**"
 
-    return f"-# \U0001fa99 {charge_part} ({token_part}) \u2022 Balance: **{balance:,} {curr}**"
+    prefix = "-# " if subtext else ""
+    base = f"{prefix}\U0001fa99 {charge_part} ({token_part}) \u2022 Balance: **{balance:,} {curr}**"
+    if context_label and context_url:
+        return f"{base}\n-# {context_label} \u2022 [Jump to message]({context_url})"
+    if context_label:
+        return f"{base}\n-# {context_label}"
+    if context_url:
+        return f"{base}\n-# [Jump to message]({context_url})"
+    return base
+
+
+def format_insufficient_balance_notice(
+    *,
+    required: int,
+    currency: str,
+    balance: Optional[int] = None,
+) -> str:
+    """Format an insufficient-balance refusal, optionally hiding current balance."""
+    curr = currency or "credits"
+    if balance is not None:
+        return (
+            f"Insufficient balance to talk to Hermes. "
+            f"You need at least **{required:,} {curr}** "
+            f"(current balance: **{balance:,} {curr}**)."
+        )
+    return (
+        f"Insufficient balance to talk to Hermes. "
+        f"You need at least **{required:,} {curr}** "
+        f"(check your balance privately with your server's bank command or `[p]hermes economy usage`)."
+    )
 
 
 class TurnUsageCorrelator:

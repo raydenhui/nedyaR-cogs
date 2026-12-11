@@ -118,9 +118,10 @@ class _FakeConfig:
 
 
 class _FakeChannel:
-    def __init__(self, cid: int, guild=None):
+    def __init__(self, cid: int, guild=None, name: str = "general"):
         self.id = cid
         self.guild = guild
+        self.name = name
         self.parent_id = None
         self.sent = []
         self.threads_created = 0
@@ -131,12 +132,13 @@ class _FakeChannel:
 
 
 class _FakeMessage:
-    def __init__(self, mid: int, author, channel, content: str):
+    def __init__(self, mid: int, author, channel, content: str, jump_url: str = ""):
         self.id = mid
         self.author = author
         self.channel = channel
         self.guild = channel.guild
         self.content = content
+        self.jump_url = jump_url or f"https://discord.com/channels/{getattr(channel.guild, 'id', '@me')}/{channel.id}/{mid}"
         self.attachments = []
         self.mentions = []
         self.role_mentions = []
@@ -158,17 +160,28 @@ class _FakeMessage:
         return types.SimpleNamespace(id=8888, name=name)
 
 
+class _FakeMember:
+    def __init__(self, uid: int, guild=None, role_ids=(7,)):
+        self.id = uid
+        self.bot = False
+        self.display_name = "Alice"
+        self.name = "alice"
+        self.guild = guild
+        self.roles = [types.SimpleNamespace(id=rid) for rid in role_ids]
+        self.dm_sent = []
+        self.dm_error = None
+
+    async def send(self, content=None, **kwargs):
+        if self.dm_error is not None:
+            raise self.dm_error
+        self.dm_sent.append({"content": content, **kwargs})
+        return types.SimpleNamespace(id=7000 + len(self.dm_sent))
+
+
 def _make_world(policy: EconomyPolicy, *, global_bank: bool = False, balance: int = 100, dm_policy=None):
     guild = types.SimpleNamespace(id=1, name="Test Guild")
     channel = _FakeChannel(100, guild=guild)
-    member = types.SimpleNamespace(
-        id=42,
-        bot=False,
-        display_name="Alice",
-        name="alice",
-        guild=guild,
-        roles=[types.SimpleNamespace(id=7)],
-    )
+    member = _FakeMember(42, guild=guild)
     guild.get_member = lambda uid: member if uid == 42 else None
     bot = types.SimpleNamespace(
         user=types.SimpleNamespace(id=999),
@@ -497,3 +510,230 @@ class TestEconomyBridge:
         assert res["charged"] == 3  # 1 in + 2 out tokens @ 1 credit/tok
         assert await bank2.get_balance(member2) == 97
         await est_bridge.close()
+
+    @pytest.mark.asyncio
+    async def test_dm_notify_mode_sends_dm_and_falls_back_to_reaction(self):
+        policy = EconomyPolicy(
+            enabled=True,
+            base_cost=6,
+            credits_per_1k_input=0.0,
+            credits_per_1k_output=0.0,
+            notify_mode="dm",
+            usage_mode="estimate_only",
+        )
+        _bot, _guild, channel, member, bank, _cfg, _wc, bridge = _make_world(policy, balance=100)
+        msg1 = _FakeMessage(901, member, channel, "hello")
+        t1 = bridge.register_turn(
+            message_id=901,
+            user_id=42,
+            guild_id=1,
+            channel_id=100,
+            profile="default",
+            prompt_text="hello",
+            input_chars=5,
+            policy=policy,
+            message_obj=msg1,
+            user_obj=member,
+        )
+        bridge.correlator.record_outbound("100", "send", "world", {"reply_to_message_id": "901"}, {"success": True, "message_id": "b901"})
+        await bridge.settle_turn(t1.local_turn_id)
+
+        assert await bank.get_balance(member) == 94
+        assert channel.sent == []
+        assert len(member.dm_sent) == 1
+        assert "Charged **6 credits**" in member.dm_sent[0]["content"]
+        assert "Balance: **94 credits**" in member.dm_sent[0]["content"]
+        assert "#general (Test Guild)" in member.dm_sent[0]["content"]
+        assert msg1.jump_url in member.dm_sent[0]["content"]
+
+        # When DMs are disabled (403 Forbidden), fall back to coin reaction without leaking to channel
+        member.dm_error = discord.Forbidden(types.SimpleNamespace(status=403, reason="Forbidden"), "DMs disabled")
+        msg2 = _FakeMessage(902, member, channel, "hello again")
+        t2 = bridge.register_turn(
+            message_id=902,
+            user_id=42,
+            guild_id=1,
+            channel_id=100,
+            profile="default",
+            prompt_text="hello again",
+            input_chars=11,
+            policy=policy,
+            message_obj=msg2,
+            user_obj=member,
+        )
+        bridge.correlator.record_outbound("100", "send", "ok", {"reply_to_message_id": "902"}, {"success": True, "message_id": "b902"})
+        await bridge.settle_turn(t2.local_turn_id)
+
+        assert channel.sent == []
+        assert msg2.reactions == ["\U0001fa99"]
+        await bridge.close()
+
+    @pytest.mark.asyncio
+    async def test_button_notify_mode_renders_ephemeral_receipt_locked_to_user(self):
+        policy = EconomyPolicy(
+            enabled=True,
+            base_cost=6,
+            credits_per_1k_input=0.0,
+            credits_per_1k_output=0.0,
+            notify_mode="button",
+            usage_mode="estimate_only",
+        )
+        bot, _guild, channel, member, _bank, _cfg, _wc, bridge = _make_world(policy, balance=100)
+        msg = _FakeMessage(910, member, channel, "check")
+        turn = bridge.register_turn(
+            message_id=910,
+            user_id=42,
+            guild_id=1,
+            channel_id=100,
+            profile="default",
+            prompt_text="check",
+            input_chars=5,
+            policy=policy,
+            message_obj=msg,
+            user_obj=member,
+        )
+        bridge.correlator.record_outbound("100", "send", "done", {"reply_to_message_id": "910"}, {"success": True, "message_id": "b910"})
+        await bridge.settle_turn(turn.local_turn_id)
+
+        assert len(channel.sent) == 1
+        posted = channel.sent[0]
+        assert "Private receipt for <@42>" in posted["content"]
+        assert "credits" not in posted["content"]
+        assert "94" not in posted["content"]
+        view = posted["view"]
+        assert isinstance(view, discord.ui.View)
+        assert len(view.children) == 1
+        custom_id = view.children[0].custom_id
+        assert custom_id == f"he1:{turn.local_turn_id}"
+
+        class _FakeResponse:
+            def __init__(self):
+                self.messages = []
+
+            async def send_message(self, content=None, **kwargs):
+                self.messages.append({"content": content, **kwargs})
+
+        class _DummyCog(HermesListener):
+            def __init__(self):
+                self.bot = bot
+                self.economy_bridge = bridge
+
+        cog = _DummyCog()
+
+        # Charged user sees full ephemeral receipt
+        owner_inter = types.SimpleNamespace(
+            type=discord.InteractionType.component,
+            user=types.SimpleNamespace(id=42),
+            data={"custom_id": custom_id},
+            response=_FakeResponse(),
+        )
+        await cog.on_interaction(owner_inter)
+        assert len(owner_inter.response.messages) == 1
+        assert owner_inter.response.messages[0]["ephemeral"] is True
+        assert "Charged **6 credits**" in owner_inter.response.messages[0]["content"]
+        assert "Balance: **94 credits**" in owner_inter.response.messages[0]["content"]
+
+        # Another user cannot inspect the receipt
+        other_inter = types.SimpleNamespace(
+            type=discord.InteractionType.component,
+            user=types.SimpleNamespace(id=99),
+            data={"custom_id": custom_id},
+            response=_FakeResponse(),
+        )
+        await cog.on_interaction(other_inter)
+        assert other_inter.response.messages[0]["ephemeral"] is True
+        assert "Only the user who was charged" in other_inter.response.messages[0]["content"]
+
+        # Expired or unknown receipt ID responds gracefully ephemerally
+        expired_inter = types.SimpleNamespace(
+            type=discord.InteractionType.component,
+            user=types.SimpleNamespace(id=42),
+            data={"custom_id": "he1:0123456789abcdef"},
+            response=_FakeResponse(),
+        )
+        await cog.on_interaction(expired_inter)
+        assert expired_inter.response.messages[0]["ephemeral"] is True
+        assert "expired or is no longer available" in expired_inter.response.messages[0]["content"]
+        await bridge.close()
+
+    @pytest.mark.asyncio
+    async def test_private_modes_in_direct_dm_send_directly_without_button(self):
+        for mode in ("dm", "button"):
+            dm_policy = EconomyPolicy(
+                enabled=True,
+                base_cost=4,
+                credits_per_1k_input=0.0,
+                credits_per_1k_output=0.0,
+                notify_mode=mode,
+                usage_mode="estimate_only",
+            )
+            bot, _g, _c, _m, bank, _cfg, _wc, bridge = _make_world(
+                EconomyPolicy(), global_bank=True, balance=20, dm_policy=dm_policy
+            )
+            dm_chan = _FakeChannel(9001, guild=None, name="DM")
+            bot.get_channel = lambda cid, dc=dm_chan: dc if cid == 9001 else None
+            dm_user = _FakeMember(42, guild=None)
+
+            turn = bridge.register_turn(
+                message_id=920,
+                user_id=42,
+                guild_id=None,
+                channel_id=9001,
+                profile="default",
+                prompt_text="hi",
+                input_chars=2,
+                policy=dm_policy,
+                user_obj=dm_user,
+            )
+            bridge.correlator.record_outbound("9001", "send", "hello", {"reply_to_message_id": "920"}, {"success": True, "message_id": "d920"})
+            await bridge.settle_turn(turn.local_turn_id)
+
+            assert await bank.get_balance(dm_user) == 16
+            assert len(dm_chan.sent) == 1
+            assert "view" not in dm_chan.sent[0]
+            assert "Charged **4 credits**" in dm_chan.sent[0]["content"]
+            assert "Balance: **16 credits**" in dm_chan.sent[0]["content"]
+            await bridge.close()
+
+    @pytest.mark.asyncio
+    async def test_private_insufficient_balance_refusal_hides_balance_in_guild(self):
+        for mode in ("dm", "button"):
+            policy = EconomyPolicy(enabled=True, min_balance=20, base_cost=5, notify_mode=mode)
+            bot, _guild, channel, member, _bank, _cfg, _wc, econ_bridge = _make_world(policy, balance=10)
+
+            class _DummyCog(HermesListener):
+                def __init__(self):
+                    self.bot = bot
+                    self.economy_bridge = econ_bridge
+                    self.relay_server = types.SimpleNamespace(is_connected=True, buffered_only=False)
+
+                async def refresh_guild_policy(self, _gid):
+                    from hermes.policy import GuildPolicy
+
+                    return GuildPolicy(enabled=True, allow_all_users=True, require_mention=False, auto_thread=True)
+
+                async def resolve_profile_for_scope(self, **_kw):
+                    return None
+
+            cog = _DummyCog()
+            msg1 = _FakeMessage(930, member, channel, "hello hermes")
+            await cog._handle_guild_message(msg1)
+
+            # Successful DM keeps public channel clean while telling user their balance privately
+            assert msg1.replies == []
+            assert channel.sent == []
+            assert len(member.dm_sent) == 1
+            assert "20 credits" in member.dm_sent[0]["content"]
+            assert "10 credits" in member.dm_sent[0]["content"]
+            assert msg1.jump_url in member.dm_sent[0]["content"]
+
+            # When DMs are closed, public reply omits the user's current balance
+            member.dm_error = discord.Forbidden(types.SimpleNamespace(status=403, reason="Forbidden"), "DMs disabled")
+            msg2 = _FakeMessage(931, member, channel, "hello again")
+            await cog._handle_guild_message(msg2)
+
+            assert len(msg2.replies) == 1
+            assert "20 credits" in msg2.replies[0]["content"]
+            assert "current balance" not in msg2.replies[0]["content"]
+            assert "10 credits" not in msg2.replies[0]["content"]
+            await econ_bridge.close()

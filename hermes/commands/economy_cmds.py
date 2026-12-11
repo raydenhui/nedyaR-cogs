@@ -269,15 +269,26 @@ class EconomyCommands:
 
     @GuildCommands.hermes_economy.command(name="notify")
     async def economy_notify(self, ctx: commands.Context, mode: str) -> None:
-        """Set user charge notification style (``off``, ``reply``, or ``reaction``)."""
+        """Set user charge notification style (``off``, ``reply``, ``reaction``, ``dm``, or ``button``)."""
         if not await self._require_economy_manager(ctx):
             return
         parsed = mode.strip().lower()
         if parsed not in VALID_NOTIFY_MODES:
-            await ctx.send("Invalid notify mode. Choose `off`, `reply`, or `reaction`.")
+            await ctx.send("Invalid notify mode. Choose `off`, `reply`, `reaction`, `dm`, or `button`.")
             return
         await self._set_econ_value(ctx, "notify_mode", parsed)
-        await ctx.send(f"Economy notification mode set to `{parsed}`.")
+        if parsed == "dm":
+            await ctx.send(
+                "Economy notification mode set to `dm` "
+                "(receipts and insufficient-balance details are sent via DM, falling back to `🪙` reaction if DMs are closed; public channels will not show user balances)."
+            )
+        elif parsed == "button":
+            await ctx.send(
+                "Economy notification mode set to `button` "
+                "(channels show a compact **View receipt** button opening an \"Only you can see this\" ephemeral receipt locked to the charged user; public channels will not show user balances)."
+            )
+        else:
+            await ctx.send(f"Economy notification mode set to `{parsed}`.")
 
     @GuildCommands.hermes_economy.command(name="mode")
     async def economy_mode(self, ctx: commands.Context, usage_mode: str) -> None:

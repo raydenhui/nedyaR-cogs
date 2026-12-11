@@ -13,13 +13,18 @@ from redbot.core import bank
 
 from .economy import (
     EconomyPolicy,
+    EconomyReceipt,
+    ReceiptStore,
     TokenUsage,
     TrackedTurn,
     TurnUsageCorrelator,
     calculate_usage_cost,
+    encode_receipt_token,
     estimate_tokens_from_chars,
     format_charge_notice,
+    format_insufficient_balance_notice,
     is_billable_command,
+    is_private_notify_mode,
     is_user_exempt,
     required_balance_for_turn,
 )
@@ -54,6 +59,7 @@ class EconomyBridge:
         self._bank = bank_module if bank_module is not None else bank
 
         self.correlator = TurnUsageCorrelator()
+        self.receipt_store = ReceiptStore()
         self._account_locks: dict[tuple[Optional[int], int], asyncio.Lock] = {}
         self._settle_tasks: dict[str, asyncio.Task[Any]] = {}
         self._turn_messages: dict[str, Any] = {}
@@ -68,6 +74,7 @@ class EconomyBridge:
         self._settle_tasks.clear()
         self._turn_messages.clear()
         self._turn_users.clear()
+        self.receipt_store.clear()
 
     async def _safe_is_global_bank(self) -> bool:
         try:
@@ -146,10 +153,10 @@ class EconomyBridge:
 
         if balance < required:
             currency = await self._safe_currency_name(guild)
-            refusal = (
-                f"Insufficient balance to talk to Hermes. "
-                f"You need at least **{required:,} {currency}** "
-                f"(current balance: **{balance:,} {currency}**)."
+            refusal = format_insufficient_balance_notice(
+                required=required,
+                currency=currency,
+                balance=balance,
             )
             return False, refusal, policy
 
@@ -358,6 +365,106 @@ class EconomyBridge:
                 return await target.create_dm()
         return None
 
+    async def _send_dm(self, target: Any, content: str) -> bool:
+        if target is None:
+            return False
+        try:
+            send_fn = getattr(target, "send", None)
+            if callable(send_fn):
+                await send_fn(content, allowed_mentions=discord.AllowedMentions.none())
+                return True
+            create_dm = getattr(target, "create_dm", None)
+            if callable(create_dm):
+                dm = await create_dm()
+                await dm.send(content, allowed_mentions=discord.AllowedMentions.none())
+                return True
+        except (discord.Forbidden, discord.HTTPException):
+            return False
+        return False
+
+    def _format_context(
+        self,
+        *,
+        guild: Any = None,
+        channel: Any = None,
+        msg_obj: Any = None,
+    ) -> tuple[str, str]:
+        guild_name = str(getattr(guild, "name", "") or "").strip()
+        chan_name = str(getattr(channel, "name", "") or "").strip()
+        if guild_name and chan_name:
+            context_label = f"#{chan_name} ({guild_name})"
+        elif chan_name:
+            context_label = f"#{chan_name}"
+        else:
+            context_label = guild_name
+        jump_url = str(getattr(msg_obj, "jump_url", "") or "").strip()
+        return context_label, jump_url
+
+    async def send_guild_refusal(
+        self,
+        *,
+        message: Any,
+        channel: Any,
+        user: Any,
+        refusal: str,
+        policy: Optional[EconomyPolicy],
+    ) -> None:
+        """Deliver an insufficient-balance warning respecting private notify modes."""
+        public_refusal = refusal
+        if policy is not None and is_private_notify_mode(policy.notify_mode):
+            guild = getattr(message, "guild", None)
+            context_label, jump_url = self._format_context(
+                guild=guild,
+                channel=channel,
+                msg_obj=message,
+            )
+            dm_text = refusal
+            if context_label and jump_url:
+                dm_text = f"{refusal}\n-# {context_label} \u2022 [Jump to message]({jump_url})"
+            elif context_label:
+                dm_text = f"{refusal}\n-# {context_label}"
+            elif jump_url:
+                dm_text = f"{refusal}\n-# [Jump to message]({jump_url})"
+
+            if await self._send_dm(user, dm_text):
+                return
+
+            required = required_balance_for_turn(policy)
+            currency = await self._safe_currency_name(guild)
+            public_refusal = format_insufficient_balance_notice(
+                required=required,
+                currency=currency,
+                balance=None,
+            )
+
+        try:
+            await message.reply(
+                public_refusal,
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            with contextlib.suppress(discord.Forbidden, discord.HTTPException):
+                await channel.send(public_refusal, allowed_mentions=discord.AllowedMentions.none())
+
+    async def handle_receipt_interaction(self, interaction: Any, receipt_id: str) -> None:
+        """Respond ephemerally to a ``he1:<receipt_id>`` receipt button click."""
+        receipt = self.receipt_store.get(receipt_id)
+        if receipt is None:
+            await interaction.response.send_message(
+                "This receipt has expired or is no longer available. "
+                "Use `[p]hermes economy usage` to check your totals and balance.",
+                ephemeral=True,
+            )
+            return
+        if int(interaction.user.id) != receipt.user_id:
+            await interaction.response.send_message(
+                "Only the user who was charged can view this receipt.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(receipt.notice_text, ephemeral=True)
+
     async def _send_notification(
         self,
         *,
@@ -380,6 +487,109 @@ class EconomyBridge:
             if msg_obj is not None and callable(getattr(msg_obj, "add_reaction", None)):
                 with contextlib.suppress(discord.Forbidden, discord.HTTPException):
                     await msg_obj.add_reaction("\U0001fa99")
+            return
+
+        if mode == "dm":
+            if turn.guild_id is None:
+                channel = await self._resolve_notify_channel(turn, target)
+                notice = format_charge_notice(
+                    charged=charged,
+                    expected=expected,
+                    balance=balance,
+                    currency=currency,
+                    usage=usage,
+                    subtext=True,
+                )
+                if channel is not None:
+                    with contextlib.suppress(discord.Forbidden, discord.HTTPException):
+                        await channel.send(notice, allowed_mentions=discord.AllowedMentions.none())
+                else:
+                    await self._send_dm(target, notice)
+                return
+
+            guild = (
+                self.bot.get_guild(turn.guild_id)
+                if hasattr(self.bot, "get_guild")
+                else getattr(msg_obj, "guild", None)
+            )
+            channel = await self._resolve_notify_channel(turn, target)
+            context_label, context_url = self._format_context(
+                guild=guild,
+                channel=channel,
+                msg_obj=msg_obj,
+            )
+            notice = format_charge_notice(
+                charged=charged,
+                expected=expected,
+                balance=balance,
+                currency=currency,
+                usage=usage,
+                subtext=False,
+                context_label=context_label,
+                context_url=context_url,
+            )
+            if await self._send_dm(target, notice):
+                return
+            if msg_obj is not None and callable(getattr(msg_obj, "add_reaction", None)):
+                with contextlib.suppress(discord.Forbidden, discord.HTTPException):
+                    await msg_obj.add_reaction("\U0001fa99")
+            return
+
+        if mode == "button":
+            if turn.guild_id is None:
+                channel = await self._resolve_notify_channel(turn, target)
+                notice = format_charge_notice(
+                    charged=charged,
+                    expected=expected,
+                    balance=balance,
+                    currency=currency,
+                    usage=usage,
+                    subtext=True,
+                )
+                if channel is not None:
+                    with contextlib.suppress(discord.Forbidden, discord.HTTPException):
+                        await channel.send(notice, allowed_mentions=discord.AllowedMentions.none())
+                else:
+                    await self._send_dm(target, notice)
+                return
+
+            channel = await self._resolve_notify_channel(turn, target)
+            if channel is None:
+                return
+            private_notice = format_charge_notice(
+                charged=charged,
+                expected=expected,
+                balance=balance,
+                currency=currency,
+                usage=usage,
+                subtext=False,
+            )
+            cid = int(turn.channel_id) if str(turn.channel_id).isdigit() else 0
+            self.receipt_store.put(
+                EconomyReceipt(
+                    receipt_id=turn.local_turn_id,
+                    user_id=int(turn.user_id),
+                    guild_id=turn.guild_id,
+                    channel_id=cid,
+                    notice_text=private_notice,
+                    created_at=time.monotonic(),
+                )
+            )
+            view = discord.ui.View(timeout=None)
+            view.add_item(
+                discord.ui.Button(
+                    label="View receipt",
+                    emoji="\U0001fa99",
+                    custom_id=encode_receipt_token(turn.local_turn_id),
+                    style=discord.ButtonStyle.secondary,
+                )
+            )
+            with contextlib.suppress(discord.Forbidden, discord.HTTPException):
+                await channel.send(
+                    f"-# \U0001fa99 Private receipt for <@{turn.user_id}>",
+                    view=view,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
             return
 
         if mode == "reply":
