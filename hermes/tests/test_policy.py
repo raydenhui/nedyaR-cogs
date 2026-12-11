@@ -13,6 +13,7 @@ from hermes.policy import (
     is_valid_profile_name,
     normalize_profile_name,
     resolve_target_profile,
+    starts_with_command_prefix,
 )
 
 BOT_ID = 999
@@ -312,3 +313,106 @@ class TestProfileRoutingPolicy:
             )
             == "threadprof"
         )
+
+
+class TestCommandPrefixFiltering:
+    def test_starts_with_command_prefix_matches_and_skips_mentions(self):
+        assert starts_with_command_prefix("!herms typo", ("!",)) is True
+        assert starts_with_command_prefix("red!ping", ("!", "red!")) is True
+        assert starts_with_command_prefix("!", ("!",)) is True
+        assert starts_with_command_prefix("hello !world", ("!",)) is False
+        assert starts_with_command_prefix("/status", ("!",)) is False
+        assert starts_with_command_prefix("", ("!",)) is False
+
+        prefixes_with_mention = ("!", f"<@{BOT_ID}> ", f"<@!{BOT_ID}> ")
+        assert starts_with_command_prefix(f"<@{BOT_ID}> hello", prefixes_with_mention, bot_id=BOT_ID) is False
+        assert starts_with_command_prefix(f"<@!{BOT_ID}> hello", prefixes_with_mention, bot_id=BOT_ID) is False
+        assert starts_with_command_prefix("!herms typo", prefixes_with_mention, bot_id=BOT_ID) is True
+
+    def test_guild_message_ignores_mistyped_command_prefix_when_enabled(self):
+        free_policy = GuildPolicy(enabled=True, allow_all_users=True, free_response_channels=(100,))
+        prefixes = ("!", f"<@{BOT_ID}> ", f"<@!{BOT_ID}> ")
+
+        typo = _eval_guild(
+            policy=free_policy,
+            content="!herms typo",
+            mention_user_ids=(),
+            command_prefixes=prefixes,
+        )
+        assert typo.admit is False
+        assert typo.reason == "command_prefix"
+
+        # @mention trigger still works even when mentionable prefixes exist.
+        mention_chat = _eval_guild(
+            policy=free_policy,
+            content=f"<@{BOT_ID}> hello",
+            mention_user_ids=(BOT_ID,),
+            command_prefixes=prefixes,
+        )
+        assert mention_chat.admit is True
+
+        # Disabling ignore_command_prefix lets prefix-leading messages through as chat.
+        disabled_filter = GuildPolicy(
+            enabled=True,
+            allow_all_users=True,
+            free_response_channels=(100,),
+            ignore_command_prefix=False,
+        )
+        assert (
+            _eval_guild(
+                policy=disabled_filter,
+                content="!herms typo",
+                mention_user_ids=(),
+                command_prefixes=prefixes,
+            ).admit
+            is True
+        )
+
+    def test_dm_message_ignores_mistyped_command_prefix_when_enabled(self):
+        dm_default = DMPolicy(mode="all")
+        prefixes = ("!", f"<@{BOT_ID}> ")
+
+        typo = evaluate_dm_message(
+            author_id=7,
+            author_is_bot=False,
+            mutual_role_ids=(),
+            is_owner=True,
+            user_opted_in=True,
+            bot_id=BOT_ID,
+            content="!herms typo",
+            has_attachments=False,
+            policy=dm_default,
+            command_prefixes=prefixes,
+        )
+        assert typo.admit is False
+        assert typo.reason == "command_prefix"
+
+        slash_cmd = evaluate_dm_message(
+            author_id=7,
+            author_is_bot=False,
+            mutual_role_ids=(),
+            is_owner=True,
+            user_opted_in=True,
+            bot_id=BOT_ID,
+            content="/status",
+            has_attachments=False,
+            policy=dm_default,
+            command_prefixes=prefixes,
+        )
+        assert slash_cmd.admit is True
+        assert slash_cmd.is_command is True
+
+        dm_off = DMPolicy(mode="all", ignore_command_prefix=False)
+        allowed = evaluate_dm_message(
+            author_id=7,
+            author_is_bot=False,
+            mutual_role_ids=(),
+            is_owner=True,
+            user_opted_in=True,
+            bot_id=BOT_ID,
+            content="!herms typo",
+            has_attachments=False,
+            policy=dm_off,
+            command_prefixes=prefixes,
+        )
+        assert allowed.admit is True

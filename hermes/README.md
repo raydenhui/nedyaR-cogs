@@ -128,6 +128,7 @@ See [SPEC.md](SPEC.md) for the full specification.
 | `[p]hermes dm policy <mode>` | Owner | Set DM mode: `allowlist`, `optin`, `all`, or `disabled` |
 | `[p]hermes dm allowuser \| denyuser <user>` | Owner | Add/remove user from global DM allowlist |
 | `[p]hermes dm allowrole \| denyrole <role>` | Owner | Add/remove role from global DM allowlist |
+| `[p]hermes dm ignoreprefix <on\|off>` | Owner | Ignore DM messages starting with Redbot's command prefix (`on` default) |
 | `[p]hermes dm view` | Owner | View global DM access settings |
 | `[p]hermes mcp view \| toggle \| config` | Owner | View MCP policy, toggle current server MCP (or global in DM), or print YAML |
 | `[p]hermes mcp endpoint <on\|off>` | Owner | Enable or disable the global `/mcp` HTTP endpoint across all scopes |
@@ -149,7 +150,7 @@ See [SPEC.md](SPEC.md) for the full specification.
 | `[p]hermes freeresponse add \| remove \| list` | Admin | Channels where Hermes replies without `@mention` |
 | `[p]hermes ignore add \| remove \| list` | Admin | Ignored channels (also suppresses thread creation) |
 | `[p]hermes nothread add \| remove \| list` | Admin | Channels where Hermes replies inline without auto-threading |
-| `[p]hermes setting <key> <value>` | Admin | Configure `mention`, `threadmention`, `autothread`, `freeautothread`, `backfill`, `backfilllimit`, `reactions`, `ignoreothermentions`, `replymode`, `allowbots` |
+| `[p]hermes setting <key> <value>` | Admin | Configure `mention`, `threadmention`, `autothread`, `freeautothread`, `backfill`, `backfilllimit`, `reactions`, `ignoreothermentions`, `replymode`, `allowbots`, `ignoreprefix` |
 | `[p]hermes allow user \| role \| all` | Admin | Allow users/roles or toggle open guild access (`all true\|false`) |
 | `[p]hermes deny user \| role` | Admin | Remove user or role from guild allowlist |
 | `[p]hermes view` | Admin | Show current guild configuration |

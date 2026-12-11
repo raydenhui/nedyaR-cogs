@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections import OrderedDict
-from typing import Any
+from typing import Any, Optional
 
 import discord
 from redbot.core import commands
@@ -34,6 +34,22 @@ class HermesListener:
             seen.popitem(last=False)
         return False
 
+    async def _get_command_prefixes(self, guild: Optional[discord.Guild]) -> list[str]:
+        """Return valid Redbot command prefixes for ``guild`` (or DMs when ``None``)."""
+        fn = getattr(self.bot, "get_valid_prefixes", None)
+        if not callable(fn):
+            return []
+        try:
+            prefixes = await fn(guild)
+        except Exception:
+            log.debug(
+                "Failed fetching command prefixes for guild %s",
+                getattr(guild, "id", None),
+                exc_info=True,
+            )
+            return []
+        return [str(p) for p in (prefixes or ()) if p]
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         if not getattr(self.bot, "user", None):
@@ -59,6 +75,7 @@ class HermesListener:
         is_owner = await self.bot.is_owner(message.author)
         opted_in = bool(await self.config.user(message.author).dm_enabled())
         mutual_roles = self.get_mutual_role_ids(message.author) if dm_policy.allowed_roles else ()
+        prefixes = await self._get_command_prefixes(None) if dm_policy.ignore_command_prefix else ()
 
         decision = evaluate_dm_message(
             author_id=message.author.id,
@@ -70,6 +87,7 @@ class HermesListener:
             content=message.content or "",
             has_attachments=bool(message.attachments),
             policy=dm_policy,
+            command_prefixes=prefixes,
         )
         if not decision.admit:
             return
@@ -108,6 +126,7 @@ class HermesListener:
         is_owner = await self.bot.is_owner(message.author)
         mention_user_ids = [u.id for u in getattr(message, "mentions", ()) or ()]
         mention_role_ids = [r.id for r in getattr(message, "role_mentions", ()) or ()]
+        prefixes = await self._get_command_prefixes(message.guild) if policy.ignore_command_prefix else ()
 
         decision = evaluate_guild_message(
             author_id=message.author.id,
@@ -127,6 +146,7 @@ class HermesListener:
             is_reply_message=is_reply_message,
             has_attachments=bool(message.attachments),
             policy=policy,
+            command_prefixes=prefixes,
         )
         if not decision.admit:
             return

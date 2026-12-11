@@ -129,6 +129,7 @@ When an accepted guild channel message qualifies for auto-threading (`auto_threa
   - `"all"` — all non-bot DM users.
   - `"disabled"` — rejects all non-owner DMs.
 - Guild messages ignore Redbot command invocations (`bot.valid_group`/`get_context`) and respect `ignored_channels`. Hermes typed commands (`/new`, `/stop`, `/model`, `/status`, `/approve`, etc.) typed as plain messages in authorized channels/DMs are parsed and forwarded to Hermes.
+- Messages whose first characters match any non-mention Redbot command prefix (such as `!unknowncmd` when `!` is the bot prefix) are also ignored by default in both guilds (`ignore_command_prefix=True`) and DMs (`dm_ignore_command_prefix=True`) so mistyped Redbot commands are not sent as Hermes chat messages.
 
 ### Multi-Profile Routing
 
@@ -158,6 +159,7 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `dm_policy`: `"allowlist"` (`allowlist` | `optin` | `all` | `disabled`)
 - `dm_allowed_users`: `[]`
 - `dm_allowed_roles`: `[]`
+- `dm_ignore_command_prefix`: `True` (ignore DM messages starting with Redbot's command prefix)
 - `mcp_enabled`: `True`
 - `mcp_command_mode`: `"allowlist"` (`disabled` | `allowlist` | `all_safe`)
 - `mcp_allowed_cogs`: `[]`
@@ -199,6 +201,7 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `allow_mention_roles`: `False`
 - `allow_mention_users`: `True`
 - `allow_mention_replied_user`: `True`
+- `ignore_command_prefix`: `True` (ignore messages starting with Redbot's command prefix)
 - `mcp_enabled`: `False` (per-server MCP fail-closed default)
 - `mcp_command_mode`: `"allowlist"` (`disabled` | `allowlist` | `all_safe`)
 - `mcp_allowed_cogs`: `[]`
@@ -228,6 +231,7 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `[p]hermes dm policy <allowlist|optin|all|disabled>`
 - `[p]hermes dm allowuser | denyuser <user>`
 - `[p]hermes dm allowrole | denyrole <role>`
+- `[p]hermes dm ignoreprefix <on|off>`
 - `[p]hermes dm view`
 - `[p]hermes mcp view`
 - `[p]hermes mcp toggle` (toggles current server MCP, or global `/mcp` when run in DM)
@@ -265,6 +269,7 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `[p]hermes setting ignoreothermentions <bool>`
 - `[p]hermes setting replymode <off|first|all>`
 - `[p]hermes setting allowbots <none|mentions|all>`
+- `[p]hermes setting ignoreprefix <bool>`
 - `[p]hermes allow user <member>` / `role <role>` / `all <bool>`
 - `[p]hermes deny user <member>` / `role <role>`
 - `[p]hermes view`

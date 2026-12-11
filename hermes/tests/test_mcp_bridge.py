@@ -453,6 +453,14 @@ class TestCogCommandBinding:
         assert list(Hermes.hermes_profile.all_commands["user"].params.keys()) == ["user", "profile"]
         assert list(Hermes.hermes_profile.all_commands["guild"].params.keys()) == ["profile", "guild_id"]
         assert list(Hermes.hermes_profile.all_commands["channel"].params.keys()) == ["profile", "channel"]
+        assert "ignoreprefix" in Hermes.hermes_setting.all_commands
+        assert "ignoreprefix" in Hermes.hermes_dm.all_commands
+        bad_setting = [cmd.name for cmd in Hermes.hermes_setting.commands if "ctx" in cmd.params]
+        bad_dm = [cmd.name for cmd in Hermes.hermes_dm.commands if "ctx" in cmd.params]
+        assert bad_setting == []
+        assert bad_dm == []
+        assert list(Hermes.hermes_setting.all_commands["ignoreprefix"].params.keys()) == ["state"]
+        assert list(Hermes.hermes_dm.all_commands["ignoreprefix"].params.keys()) == ["state"]
 
 
 class TestPerGuildMCPIsolation:

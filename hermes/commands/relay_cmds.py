@@ -261,6 +261,16 @@ class RelayCommands:
         else:
             await ctx.send(f"Role **{role.name}** was not in the DM allowlist.")
 
+    @GuildCommands.hermes_dm.command(name="ignoreprefix")
+    async def dm_ignoreprefix(self, ctx: commands.Context, state: str) -> None:
+        """Ignore DM messages starting with the bot's command prefix (`on`/`off`)."""
+        parsed = _parse_bool_arg(state)
+        if parsed is None:
+            await ctx.send("Invalid boolean. Use `on` or `off`.")
+            return
+        await self.config.dm_ignore_command_prefix.set(parsed)
+        await ctx.send(f"DM ignore command prefix set to `{'on' if parsed else 'off'}`.")
+
     @GuildCommands.hermes_dm.command(name="view")
     async def dm_view(self, ctx: commands.Context) -> None:
         """Show global DM access policy and allowlists."""
@@ -269,6 +279,11 @@ class RelayCommands:
         roles = ", ".join(f"`{rid}`" for rid in policy.allowed_roles) or "None"
         embed = discord.Embed(title="Hermes Global DM Policy", color=await ctx.embed_colour())
         embed.add_field(name="Mode", value=f"`{policy.mode}`", inline=True)
+        embed.add_field(
+            name="Ignore Command Prefix",
+            value="Yes" if policy.ignore_command_prefix else "No",
+            inline=True,
+        )
         profile_policy = await self.refresh_profile_policy()
         owner_prof = (
             f"`{profile_policy.dm_owner_profile}`"

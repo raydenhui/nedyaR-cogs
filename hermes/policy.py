@@ -35,6 +35,7 @@ class GuildPolicy:
     allow_mention_roles: bool = False
     allow_mention_users: bool = True
     allow_mention_replied_user: bool = True
+    ignore_command_prefix: bool = True
 
     @classmethod
     def from_mapping(cls, data: dict) -> "GuildPolicy":
@@ -62,6 +63,7 @@ class GuildPolicy:
             allow_mention_roles=bool(data.get("allow_mention_roles", False)),
             allow_mention_users=bool(data.get("allow_mention_users", True)),
             allow_mention_replied_user=bool(data.get("allow_mention_replied_user", True)),
+            ignore_command_prefix=bool(data.get("ignore_command_prefix", True)),
         )
 
 
@@ -72,6 +74,7 @@ class DMPolicy:
     mode: str = "allowlist"  # allowlist | optin | all | disabled
     allowed_users: tuple[int, ...] = ()
     allowed_roles: tuple[int, ...] = ()
+    ignore_command_prefix: bool = True
 
     @classmethod
     def from_mapping(cls, data: dict) -> "DMPolicy":
@@ -80,6 +83,7 @@ class DMPolicy:
             mode=str(data.get("dm_policy", "allowlist") or "allowlist").lower(),
             allowed_users=tuple(int(x) for x in data.get("dm_allowed_users", []) or ()),
             allowed_roles=tuple(int(x) for x in data.get("dm_allowed_roles", []) or ()),
+            ignore_command_prefix=bool(data.get("dm_ignore_command_prefix", True)),
         )
 
 
@@ -118,6 +122,26 @@ def has_inline_bot_mention(content: str, bot_id: int) -> bool:
     """Return True if ``content`` literally contains ``<@bot_id>`` or ``<@!bot_id>``."""
     text = content or ""
     return f"<@{bot_id}>" in text or f"<@!{bot_id}>" in text
+
+
+def starts_with_command_prefix(
+    content: str,
+    prefixes: Iterable[str],
+    *,
+    bot_id: Optional[int] = None,
+) -> bool:
+    """Return True if ``content`` begins with a non-mention Redbot command prefix."""
+    if not content:
+        return False
+    mention_tokens = {f"<@{bot_id}>", f"<@!{bot_id}>"} if bot_id is not None else set()
+    for prefix in prefixes or ():
+        if not prefix:
+            continue
+        if mention_tokens and prefix.strip() in mention_tokens:
+            continue
+        if content.startswith(prefix):
+            return True
+    return False
 
 
 def is_user_authorized_guild(
@@ -186,6 +210,7 @@ def evaluate_guild_message(
     is_reply_message: bool,
     has_attachments: bool,
     policy: GuildPolicy,
+    command_prefixes: Iterable[str] = (),
 ) -> GuildDecision:
     """Evaluate all native Hermes Discord admission, mention, thread, and backfill rules."""
     if author_id == bot_id:
@@ -200,6 +225,11 @@ def evaluate_guild_message(
         channel_id, parent_channel_id, policy.allowed_channels
     ):
         return GuildDecision(admit=False, reason="channel_not_allowed")
+
+    if policy.ignore_command_prefix and starts_with_command_prefix(
+        content, command_prefixes, bot_id=bot_id
+    ):
+        return GuildDecision(admit=False, reason="command_prefix")
 
     if author_is_bot:
         if policy.allow_bots == "none" or policy.allow_bots not in ("mentions", "all"):
@@ -276,6 +306,7 @@ def evaluate_dm_message(
     content: str,
     has_attachments: bool,
     policy: DMPolicy,
+    command_prefixes: Iterable[str] = (),
 ) -> DMDecision:
     """Evaluate all DM admission rules."""
     if author_is_bot or author_id == bot_id:
@@ -289,6 +320,11 @@ def evaluate_dm_message(
         policy=policy,
     ):
         return DMDecision(admit=False, reason="dm_unauthorized")
+
+    if policy.ignore_command_prefix and starts_with_command_prefix(
+        content, command_prefixes, bot_id=bot_id
+    ):
+        return DMDecision(admit=False, reason="command_prefix")
 
     cleaned_text = clean_bot_mentions(content, bot_id)
     if not cleaned_text and not has_attachments:

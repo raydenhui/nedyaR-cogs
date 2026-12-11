@@ -346,6 +346,11 @@ class GuildCommands:
         await self.refresh_guild_policy(ctx.guild.id)
         await ctx.send(f"Allow bots mode set to `{lowered}`.")
 
+    @hermes_setting.command(name="ignoreprefix")
+    async def setting_ignoreprefix(self, ctx: commands.Context, state: str) -> None:
+        """Ignore messages starting with the bot's command prefix (`on`/`off`)."""
+        await self._set_bool_setting(ctx, "ignore_command_prefix", "Ignore command prefix", state)
+
     # ── Guild authorization ──────────────────────────────────────────────
 
     @hermes.group(name="allow")
@@ -453,7 +458,8 @@ class GuildCommands:
                 f"free_auto_thread=`{policy.free_response_auto_thread}` | "
                 f"backfill=`{policy.history_backfill}` ({policy.history_backfill_limit}) | "
                 f"reactions=`{policy.reactions}` | "
-                f"reply_mode=`{policy.reply_to_mode}`"
+                f"reply_mode=`{policy.reply_to_mode}` | "
+                f"ignore_prefix=`{policy.ignore_command_prefix}`"
             ),
             inline=False,
         )
