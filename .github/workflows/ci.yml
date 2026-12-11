@@ -158,6 +158,7 @@ jobs:
               "fcfinance.api",
               "fcfinance.formatting",
               "fcfinance.poller",
+              "fcfinance.server_api",
           )
           for mod_name in pure_modules:
               importlib.import_module(mod_name)
@@ -181,7 +182,7 @@ jobs:
         # request that deletes or silently skips tests cannot pass on a smaller suite.
         # Raise the floor when tests are added.
         env:
-          MINIMUM_VALIDATION_TESTS: "148"
+          MINIMUM_VALIDATION_TESTS: "152"
         run: |
           python - <<'EOF'
           import os

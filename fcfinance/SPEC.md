@@ -11,8 +11,9 @@ Version 1.0.0 — for Red-DiscordBot 3.5+ (Python 3.11+)
 - `models.py`: Dataclasses, Gil parser (`1.5m`, `450k`, `24,814,682`), sheet parsers, and exact 27-column `FormRecord(Current)` row builder.
 - `auth.py`: Pure-Python RS256 Service Account JWT signer (`cryptography`) and cached OAuth2 bearer token provider.
 - `api.py`: Async `aiohttp` client for Google Sheets API v4 (`values:batchGet`, `values:batchUpdate`, `values:append`).
+- `server_api.py`: Async `aiohttp` client for `CompanyLedger-Server` (`/api/v1/` with `Bearer` API keys).
 - `formatting.py` & `embeds.py`: Pure embed spec builders and thin `discord.Embed` adapter.
-- `poller.py` & `fcfinance.py`: Background Ledger diff tracker with cold-start baseline seeding.
+- `poller.py` & `fcfinance.py`: Background Ledger diff tracker supporting both backends (`sheets` and `server`).
 - `commands/`: Owner credential setup, guild configuration, query commands, Chest audit, and transaction logging.
 
 ## 2. Google Cloud Service Account Setup
@@ -48,6 +49,9 @@ Multi-word FFXIV names (for example `"nedyaR Sol"`) must be quoted when passed a
 | `[p]fcfinance setup serviceaccount [json]` | Owner | Store Google Service Account credentials (deletes message in guilds) |
 | `[p]fcfinance setup clearaccount` | Owner | Remove stored credentials |
 | `[p]fcfinance setup test` | Owner | Verify OAuth2 token & sheet tab access |
+| `[p]fcfinance config backend [sheets\|server]` | Admin | Select or view the guild ledger backend |
+| `[p]fcfinance config server <url> [api_key]` | Admin | Set CompanyLedger-Server URL & API key (deletes key message in guilds) |
+| `[p]fcfinance config clearserver` | Admin | Clear server URL/API key and revert to `sheets` |
 | `[p]fcfinance config sheet <id_or_url>` | Admin | Link server Google Sheet ID or URL |
 | `[p]fcfinance config form [url]` | Admin | Set or clear submission Google Form URL |
 | `[p]fcfinance config channel [#ch]` | Admin | Set or clear Ledger notification channel |

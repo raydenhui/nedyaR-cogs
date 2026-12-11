@@ -9,7 +9,7 @@ Guidance for coding agents working on `nedyaR-cogs`. Read this before changing c
 It currently hosts two cogs:
 
 1. **`hermes`** — Native Hermes Agent Relay connector embedded inside a Redbot cog. Instead of running a second standalone Discord bot token for Hermes, the cog hosts a local authenticated WebSocket + HTTP Relay server (`RelayServer`) that Hermes Gateway (`gateway/relay/`) dials into, exposing the Red bot as Hermes's native `Platform.DISCORD` adapter.
-2. **`fcfinance`** — FFXIV Free Company ledger cog. Currently syncs temporarily with a Google Sheets workbook (`Astrovalian Finance Report` schema) using RS256 Service Account JWT auth and async Sheets API v4 requests, with optional `CompanyLedger-Server` API support planned.
+2. **`fcfinance`** — FFXIV Free Company ledger cog supporting both self-hosted [CompanyLedger-Server](https://github.com/raydenhui/CompanyLedger-Server) (`/api/v1/` with Bearer API keys) and temporary Google Sheets (`Astrovalian Finance Report` schema with RS256 Service Account JWT auth).
 
 Keep zero unapproved external pip dependencies in `hermes/info.json` (`"requirements": []`): Redbot already ships `aiohttp`, `discord.py`, and Python 3.11's standard library. `fcfinance` declares `cryptography` in `fcfinance/info.json`.
 
@@ -54,11 +54,12 @@ Keep these invariants intact when changing `hermes/`:
 - `fcfinance/models.py` — Gil parsing, workbook parsers, and 27-column `FormRecord(Current)` builder.
 - `fcfinance/auth.py` — RS256 Service Account JWT signer and token cache.
 - `fcfinance/api.py` — Async `aiohttp` Sheets v4 client.
+- `fcfinance/server_api.py` — Async `aiohttp` client for `CompanyLedger-Server` `/api/v1/`.
 - `fcfinance/formatting.py` & `fcfinance/embeds.py` — Pure embed spec builders and `discord.Embed` adapter.
 - `fcfinance/poller.py` & `fcfinance/fcfinance.py` — Background Ledger poller and core cog.
-- `fcfinance/commands/` — Owner setup, guild config, queries, audit, and logging commands.
+- `fcfinance/commands/` — Owner setup, guild config (`sheets` / `server`), queries, audit, and logging commands.
 
-Keep `fcfinance`'s pure modules (`models.py`, `auth.py`, `api.py`, `formatting.py`, `poller.py`) free of `discord` and `redbot` imports so offline tests and CI boundary checks run cleanly.
+Keep `fcfinance`'s pure modules (`models.py`, `auth.py`, `api.py`, `server_api.py`, `formatting.py`, `poller.py`) free of `discord` and `redbot` imports so offline tests and CI boundary checks run cleanly.
 
 ## Commands
 

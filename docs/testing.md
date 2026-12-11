@@ -106,7 +106,7 @@ Then reload the cog in Discord (`[p]reload hermes`) and run through this checkli
 
 ### `fcfinance` Live Discord Checklist
 
-For changes to `fcfinance` commands, embeds, Google Sheets API mapping, or polling:
+For changes to `fcfinance` commands, embeds, Google Sheets API mapping, `CompanyLedger-Server` API mapping, or polling:
 
 ```sh
 ./scripts/deploy-dev.sh --cog fcfinance --container redbot
@@ -119,20 +119,21 @@ Then reload the cog in Discord (`[p]reload fcfinance`) and run through this chec
 
 **Setup**
 - Cog deployed and loaded (`[p]load fcfinance` or `[p]reload fcfinance`).
-- Google Service Account JSON key configured via `[p]fcfinance setup serviceaccount` (in DMs).
-- Target spreadsheet linked via `[p]fcfinance config sheet <spreadsheet_id_or_url>` and verified with `[p]fcfinance setup test`.
+- **Google Sheets backend (default / temporary)**: Google Service Account JSON key configured via `[p]fcfinance setup serviceaccount` (in DMs), target spreadsheet linked via `[p]fcfinance config sheet <spreadsheet_id_or_url>`, and verified with `[p]fcfinance setup test`.
+- **CompanyLedger-Server backend (self-hosted)**: Server URL and `discord_bot` API key configured via `[p]fcfinance config server <url> <api_key>`, backend set via `[p]fcfinance config backend server`, and verified with `[p]fcfinance setup test`.
 
 **Steps & Expected**
 1. Run query commands (`[p]fcf status`, `[p]fcf members`, `[p]fcf subs`, `[p]fcf recent`):
-   - Each returns a formatted embed matching the spreadsheet tabs without errors.
+   - Each returns a formatted embed matching the configured backend without errors.
 2. Run `[p]fcf audit <gil> [notes]` as an authorized logger/admin:
-   - Updates `Overview!B58:D58` and `H58` only, reads back formula variance (`E58:G58`), and reflects match or variance color.
+   - Updates `Overview!B58:D58` and `H58` (Sheets) or posts `/api/v1/audits` (Server), reads back variance, and reflects match or variance color.
 3. Run `[p]fcf log deposit|income|expense|loan|repay ...`:
-   - Appends a 27-column row to `FormRecord(Current)` and posts a confirmation embed.
+   - Appends a 27-column row to `FormRecord(Current)` (Sheets) or posts `/api/v1/transactions` (Server) and posts a confirmation embed.
 4. Configure `[p]fcf config channel #channel` and `[p]fcf config poll 1`, then add a new row:
    - Cold-start poll seeds existing entries without spamming; subsequent poll posts only the new Ledger row embed.
 
 **If it fails**
-- Authentication error: re-run `[p]fcfinance setup test` and confirm the Service Account email has **Editor** permission on the sheet.
+- Authentication error (Sheets): re-run `[p]fcfinance setup test` and confirm the Service Account email has **Editor** permission on the sheet.
+- Authentication error (Server): re-run `[p]fcfinance setup test` and confirm the API key has `discord_bot` scope and the URL is reachable from the Redbot container.
 - Command permission error: check `[p]fcfinance config view` for the configured `logrole` or run as server Admin.
 ```
