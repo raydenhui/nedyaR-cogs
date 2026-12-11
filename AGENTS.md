@@ -1,0 +1,152 @@
+# AGENTS.md
+
+Guidance for coding agents working on `nedyaR-cogs`. Read this before changing code.
+
+## Project
+
+`nedyaR-cogs` is a collection of cogs for Red-DiscordBot v3.5+ (Python 3.11+).
+
+It currently hosts two cogs:
+
+1. **`hermes`** — Native Hermes Agent Relay connector embedded inside a Redbot cog. Instead of running a second standalone Discord bot token for Hermes, the cog hosts a local authenticated WebSocket + HTTP Relay server (`RelayServer`) that Hermes Gateway (`gateway/relay/`) dials into, exposing the Red bot as Hermes's native `Platform.DISCORD` adapter.
+2. **`fcfinance`** — FFXIV Free Company ledger cog syncing with a Google Sheets workbook (`Astrovalian Finance Report` schema) using RS256 Service Account JWT auth and async Sheets API v4 requests.
+
+Keep zero unapproved external pip dependencies in `hermes/info.json` (`"requirements": []`): Redbot already ships `aiohttp`, `discord.py`, and Python 3.11's standard library. `fcfinance` declares `cryptography` in `fcfinance/info.json`.
+
+## Architecture
+
+### `hermes` cog layout
+
+`hermes/` separates pure logic from Redbot/Discord wiring using the mixin composition pattern (`CompositeMetaClass = CogMeta + ABCMeta`):
+
+- `hermes/__init__.py` — Redbot `setup()` entrypoint and end-user data statement.
+- `hermes/abc.py` — `CompositeMetaClass` and `MixinMeta` typing contract.
+- `hermes/auth.py` — HMAC-SHA256 bearer signer and verifier matching Hermes `gateway/relay/auth.py` (`base64url(payload:exp:sig)`).
+- `hermes/protocol.py` — Relay v1 `CapabilityDescriptor`, NDJSON frame framing/parsing, `hp1:<prompt_id>:<option_id>` button token codec, attachment kind classifier, Discord 2000-char code-fence-safe message splitter, and typed slash-command parser.
+- `hermes/media_store.py` — Bounded in-memory media store (`25 MiB` max item, `100 MiB` total cap with FIFO eviction and 1-hour TTL) for `/relay/media`.
+- `hermes/policy.py` — Pure dataclasses (`GuildPolicy`, `DMPolicy`) and pure admission/mention/threading/backfill decision functions (`evaluate_guild_message`, `evaluate_dm_message`).
+- `hermes/relay_server.py` — Embedded `aiohttp.web` server (`GET /relay` WS, `POST /relay/media`, `GET /relay/media/{id}`, `POST /relay/policy`, `GET /health`).
+- `hermes/discord_bridge.py` — Translates Discord messages, interactions, attachments, and history backfill to `MessageEvent` payloads, and executes Relay outbound ops (`send`, `edit`, `delete`, `typing`, `react`, `prompt`, `send_media`, `thread_create`, `thread_rename`, `get_chat_info`, `follow_up`).
+- `hermes/listener.py` — `on_message` and `on_interaction` listeners driving policy checks and Relay dispatch.
+- `hermes/hermes.py` — Core `Hermes` cog class, Red `Config` schema (`identifier=8941276531`), and lifecycle hooks (`cog_load`, `cog_unload`).
+- `hermes/commands/` — `relay_cmds.py` (owner `[p]hermes relay` and `[p]hermes dm`), `guild_cmds.py` (admin `[p]hermes` and user `[p]hermesdm`), and `slash_cmds.py` (`/hermes` `app_commands.Group`).
+
+### `hermes` invariants
+
+Keep these invariants intact when changing `hermes/`:
+
+- **Newline-delimited JSON frames.** Every Relay WebSocket frame sent or parsed must be a JSON object terminated by `\n`.
+- **Non-blocking WebSocket reader.** `RelayServer` dispatches each `outbound` frame via `asyncio.create_task` and serializes `ws.send_str` under an `asyncio.Lock`. Never await Discord REST calls inline in the WebSocket read loop.
+- **`4401` close semantics.** On WS upgrade auth failure, call `await ws.prepare(request)` before `await ws.close(code=4401, message=...)`. Use `"expired"` when HMAC passes but `exp < now`, and `"unauthorized"` otherwise. Compute base64url padding from `len(token_b64)`, never `len(header)`.
+- **`aiohttp` upload limit.** `aiohttp.web.Application` defaults to `1 MiB` `client_max_size`. Keep `client_max_size >= 26 * 1024 * 1024` so `POST /relay/media` accepts 25 MiB payloads.
+- **Fail-closed authorization.** Guild `allow_all_users` defaults to `False`, and DM `mode` defaults to `"allowlist"`. Redbot owners (`bot.is_owner`) are always authorized. Never log secrets, bearer tokens, or bot tokens.
+- **Edit overflow error wording.** Never include `"egress declined:"` in ordinary Discord errors (Hermes classifies that substring as a connector authorization refusal). Return `"Message exceeds Discord 2000-character limit"` on `edit` > 2000 chars.
+- **Slash command coexistence.** Discord caps `app_commands.Group` at 25 subcommands (keep `/hermes` at <= 24). Never overwrite Redbot's global command tree or collide with Redbot built-ins (`/stop`, `/queue`).
+
+### `fcfinance` cog layout
+
+- `fcfinance/models.py` — Gil parsing, workbook parsers, and 27-column `FormRecord(Current)` builder.
+- `fcfinance/auth.py` — RS256 Service Account JWT signer and token cache.
+- `fcfinance/api.py` — Async `aiohttp` Sheets v4 client.
+- `fcfinance/formatting.py` & `fcfinance/embeds.py` — Pure embed spec builders and `discord.Embed` adapter.
+- `fcfinance/poller.py` & `fcfinance/fcfinance.py` — Background Ledger poller and core cog.
+- `fcfinance/commands/` — Owner setup, guild config, queries, audit, and logging commands.
+
+## Commands
+
+Run tests and local container deployment with the scripts in `scripts/`:
+
+```sh
+# Run all unit and local integration tests (uses local Python 3.11 or redbot-redbot Docker image)
+./scripts/test.sh
+
+# Run tests for one cog only
+./scripts/test.sh --cog hermes
+./scripts/test.sh --cog fcfinance
+
+# Pass extra pytest filters
+./scripts/test.sh --cog hermes -- -k TestSplitDiscordMessage
+
+# Run cross-repo Relay wire compatibility test against a local hermes-agent checkout
+./scripts/test.sh --cog hermes --hermes-repo /path/to/hermes-agent
+
+# Deploy a cog into a running Redbot Docker container (copies without __pycache__ or tests)
+./scripts/deploy-dev.sh --cog hermes --container redbot
+
+# Preview deployment without writing files
+./scripts/deploy-dev.sh --cog hermes --container redbot --what-if
+```
+
+## Scripts
+
+Any repeatable dev, test, or deploy workflow belongs in `scripts/` as a POSIX shell / bash script (`#!/usr/bin/env bash` with `set -euo pipefail`).
+
+Rules for scripts:
+
+- Accept paths, container names, and image names as flags; never hardcode user home paths or credentials.
+- Check inputs early and fail with a clear error message.
+- Keep scripts idempotent (safe to run twice) and support `--what-if` / `--dry-run` on scripts that copy or write deployment files.
+- Keep each script concise (under about 120 lines).
+
+## Git workflow
+
+`main` is the only long-lived branch and must always pass all tests.
+
+1. **Branch per feature.** Create a branch from an up-to-date `main` before the first edit. Use a prefix: `feat/`, `fix/`, `docs/`, `chore/`, `test/`, `refactor/`.
+2. **Commit at milestones.** One commit per working stage, not per file and not one giant commit at the end.
+3. **Push when a stage is done.** Do not sit on unpushed work across sessions.
+4. **Open one pull request when the feature is complete.** Not per stage. The PR body says what changed, why, and how it was tested (including the live Discord test checklist when behavior changes).
+5. **Squash merge, then delete the branch.** The squash commit message follows the same rules as a normal commit.
+
+Commit messages use Conventional Commits:
+
+```
+<type>(<scope>): <short summary>
+
+<optional body: what changed and why>
+```
+
+Types in use: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `perf`. Scope is the cog or area (`hermes`, `fcfinance`, `repo`, `ci`).
+
+Never force-push to `main`. Never commit to `main` directly.
+
+## Testing
+
+Run `./scripts/test.sh` before opening a pull request. See [docs/testing.md](docs/testing.md) for the three-tier testing workflow:
+
+1. **Unit tests** — pure helpers, auth, protocol framing, media store, policy decisions, and `fcfinance` models/API/formatting with no live bot or network.
+2. **Integration tests** — real localhost WebSocket + HTTP tests against `RelayServer`, `DiscordBridge` tests with fake Discord objects, and optional cross-repo wire verification against `hermes-agent`'s real `WebSocketRelayTransport` and `RelayAdapter`.
+3. **Live Discord checklist** — end-to-end verification in a live Discord test channel after deploying with `scripts/deploy-dev.sh`.
+
+When adding a new pure function or decision rule, add unit tests in `<cog>/tests/` alongside the change.
+
+## Writing
+
+Write plain text. Use short sentences and common words.
+
+- Say "use" not "utilize". Say "start" not "initialize". Say "check" not "ascertain".
+- Explain what the reader needs to know. Do not pad.
+- Comments explain why, not what.
+
+Update `<cog>/SPEC.md` and `README.md` in the same pull request whenever behavior, configuration, or commands change.
+
+## Boundaries
+
+**Always**
+
+- Run `./scripts/test.sh` before opening a pull request.
+- Add unit tests for new pure logic and protocol paths.
+- Update `<cog>/SPEC.md`, `README.md`, and this file when architecture, setup, or invariants change.
+- Redact tokens and secrets in logs, errors, and command output.
+
+**Never**
+
+- Commit tokens, `.env` files, service account JSONs, or Redbot data directories.
+- Commit to `main` or force-push.
+- Add external pip packages to `info.json` without confirming with the maintainer.
+- Send `"egress declined:"` in non-authorization Relay error responses.
+- Block the `RelayServer` WebSocket read loop on Discord HTTP calls.
+
+## Small changes
+
+Make the smallest change that reaches the goal. Do not rename symbols, reformat unrelated files, or add abstractions for speculative future requirements.
