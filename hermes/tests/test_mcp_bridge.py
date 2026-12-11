@@ -433,3 +433,15 @@ class TestRunCommandAndWrites:
             {"guild_id": str(guild.id), "action": "create_text", "name": "hermes-admin"},
         )
         assert not err and created_ch["name"] == "hermes-admin"
+
+
+class TestCogCommandBinding:
+    def test_mcp_and_relay_commands_bind_cleanly_without_ctx_param(self):
+        from hermes.hermes import Hermes
+
+        assert len(Hermes.hermes_mcp.commands) == 15
+        bad_mcp = [cmd.name for cmd in Hermes.hermes_mcp.commands if "ctx" in cmd.params]
+        bad_relay = [cmd.name for cmd in Hermes.hermes_relay.commands if "ctx" in cmd.params]
+        assert bad_mcp == []
+        assert bad_relay == []
+        assert list(Hermes.hermes_mcp.all_commands["allowcog"].params.keys()) == ["cog_name"]

@@ -8,7 +8,7 @@ import discord
 from redbot.core import commands
 
 from ..mcp_policy import HARD_BLOCKED_COMMANDS, VALID_COMMAND_MODES, normalize_command_name
-from .guild_cmds import _parse_bool_arg
+from .guild_cmds import GuildCommands, _parse_bool_arg
 
 
 async def _add_norm(conf_attr, value: str) -> bool:
@@ -37,12 +37,6 @@ class MCPCommands:
     """Owner commands under ``[p]hermes mcp`` governing Redbot MCP access."""
 
     @staticmethod
-    def _guild_cmds():
-        from .guild_cmds import GuildCommands
-
-        return GuildCommands
-
-    @staticmethod
     def _resolve_loaded_cog_name(bot, target: str) -> Optional[str]:
         norm = normalize_command_name(target)
         for name in (getattr(bot, "cogs", {}) or {}):
@@ -50,13 +44,7 @@ class MCPCommands:
                 return name
         return None
 
-
-def _attach_mcp_commands() -> None:
-    from .guild_cmds import GuildCommands
-
-    mcp_group = GuildCommands.hermes_mcp
-
-    @mcp_group.command(name="view")
+    @GuildCommands.hermes_mcp.command(name="view")
     async def mcp_view(self, ctx: commands.Context) -> None:
         """Show current Redbot MCP server and cog-control policy."""
         policy = await self.refresh_mcp_policy()
@@ -86,7 +74,7 @@ def _attach_mcp_commands() -> None:
         embed.add_field(name="Allowed Actors", value=actors, inline=False)
         await ctx.send(embed=embed)
 
-    @mcp_group.command(name="toggle")
+    @GuildCommands.hermes_mcp.command(name="toggle")
     async def mcp_toggle(self, ctx: commands.Context) -> None:
         """Enable or disable the embedded `/mcp` HTTP endpoint."""
         current = bool(await self.config.mcp_enabled())
@@ -96,7 +84,7 @@ def _attach_mcp_commands() -> None:
         state = "enabled" if new_val else "disabled"
         await ctx.send(f"Hermes Redbot MCP endpoint **{state}**.")
 
-    @mcp_group.command(name="mode")
+    @GuildCommands.hermes_mcp.command(name="mode")
     async def mcp_mode(self, ctx: commands.Context, mode: str) -> None:
         """Set cog command execution mode: ``disabled``, ``allowlist``, or ``all_safe``."""
         cleaned = mode.strip().lower()
@@ -107,7 +95,7 @@ def _attach_mcp_commands() -> None:
         await self.refresh_mcp_policy()
         await ctx.send(f"MCP command execution mode set to `{cleaned}`.")
 
-    @mcp_group.command(name="allowcog")
+    @GuildCommands.hermes_mcp.command(name="allowcog")
     async def mcp_allowcog(self, ctx: commands.Context, *, cog_name: str) -> None:
         """Allow MCP to run commands belonging to ``cog_name`` (case-insensitive)."""
         norm = normalize_command_name(cog_name)
@@ -117,12 +105,12 @@ def _attach_mcp_commands() -> None:
         await _remove_norm(self.config.mcp_denied_cogs, norm)
         added = await _add_norm(self.config.mcp_allowed_cogs, norm)
         await self.refresh_mcp_policy()
-        loaded = MCPCommands._resolve_loaded_cog_name(self.bot, norm)
+        loaded = self._resolve_loaded_cog_name(self.bot, norm)
         note = f" (loaded cog `{loaded}`)" if loaded else " (not currently loaded; saved anyway)"
         verb = "Added" if added else "Already allowed:"
         await ctx.send(f"{verb} cog `{norm}`{note}.")
 
-    @mcp_group.command(name="denycog")
+    @GuildCommands.hermes_mcp.command(name="denycog")
     async def mcp_denycog(self, ctx: commands.Context, *, cog_name: str) -> None:
         """Deny MCP from running commands belonging to ``cog_name``."""
         norm = normalize_command_name(cog_name)
@@ -134,7 +122,7 @@ def _attach_mcp_commands() -> None:
         await self.refresh_mcp_policy()
         await ctx.send(f"Denied cog `{norm}` for MCP execution.")
 
-    @mcp_group.command(name="removecog")
+    @GuildCommands.hermes_mcp.command(name="removecog")
     async def mcp_removecog(self, ctx: commands.Context, *, cog_name: str) -> None:
         """Remove ``cog_name`` from both MCP cog allow and deny lists."""
         norm = normalize_command_name(cog_name)
@@ -146,7 +134,7 @@ def _attach_mcp_commands() -> None:
         else:
             await ctx.send(f"Cog `{norm}` was not in MCP cog lists.")
 
-    @mcp_group.command(name="allowcmd")
+    @GuildCommands.hermes_mcp.command(name="allowcmd")
     async def mcp_allowcmd(self, ctx: commands.Context, *, command_name: str) -> None:
         """Allow MCP to run ``command_name`` (and its subcommands)."""
         norm = normalize_command_name(command_name)
@@ -163,7 +151,7 @@ def _attach_mcp_commands() -> None:
         msg = f"Allowed command `{norm}` for MCP execution." if added else f"`{norm}` is already allowed."
         await ctx.send(msg)
 
-    @mcp_group.command(name="denycmd")
+    @GuildCommands.hermes_mcp.command(name="denycmd")
     async def mcp_denycmd(self, ctx: commands.Context, *, command_name: str) -> None:
         """Deny MCP from running ``command_name`` (and its subcommands)."""
         norm = normalize_command_name(command_name)
@@ -175,7 +163,7 @@ def _attach_mcp_commands() -> None:
         await self.refresh_mcp_policy()
         await ctx.send(f"Denied command `{norm}` for MCP execution.")
 
-    @mcp_group.command(name="removecmd")
+    @GuildCommands.hermes_mcp.command(name="removecmd")
     async def mcp_removecmd(self, ctx: commands.Context, *, command_name: str) -> None:
         """Remove ``command_name`` from both MCP command allow and deny lists."""
         norm = normalize_command_name(command_name)
@@ -187,7 +175,7 @@ def _attach_mcp_commands() -> None:
         else:
             await ctx.send(f"Command `{norm}` was not in MCP command lists.")
 
-    @mcp_group.command(name="discordwrites")
+    @GuildCommands.hermes_mcp.command(name="discordwrites")
     async def mcp_discordwrites(self, ctx: commands.Context, state: str) -> None:
         """Enable or disable direct Discord write tools (send, roles, channels) (`on`/`off`)."""
         parsed = _parse_bool_arg(state)
@@ -199,7 +187,7 @@ def _attach_mcp_commands() -> None:
         label = "enabled" if parsed else "disabled"
         await ctx.send(f"MCP direct Discord write tools **{label}**.")
 
-    @mcp_group.command(name="deliver")
+    @GuildCommands.hermes_mcp.command(name="deliver")
     async def mcp_deliver(self, ctx: commands.Context, state: str) -> None:
         """Toggle whether MCP-invoked cog commands also post into Discord channels (`on`/`off`)."""
         parsed = _parse_bool_arg(state)
@@ -211,7 +199,7 @@ def _attach_mcp_commands() -> None:
         mode = "deliver to channel" if parsed else "silent capture only"
         await ctx.send(f"MCP default command output mode set to **{mode}**.")
 
-    @mcp_group.command(name="allowactor")
+    @GuildCommands.hermes_mcp.command(name="allowactor")
     async def mcp_allowactor(self, ctx: commands.Context, user: discord.User) -> None:
         """Allow a non-owner Discord user ID to act as the invoker in ``redbot_run_command``."""
         items = list(await self.config.mcp_allowed_actors() or [])
@@ -223,7 +211,7 @@ def _attach_mcp_commands() -> None:
         await self.refresh_mcp_policy()
         await ctx.send(f"Added {user.mention} (`{user.id}`) to allowed MCP actors.")
 
-    @mcp_group.command(name="denyactor")
+    @GuildCommands.hermes_mcp.command(name="denyactor")
     async def mcp_denyactor(self, ctx: commands.Context, user: discord.User) -> None:
         """Remove a user ID from extra MCP actors."""
         items = list(await self.config.mcp_allowed_actors() or [])
@@ -235,7 +223,7 @@ def _attach_mcp_commands() -> None:
         await self.refresh_mcp_policy()
         await ctx.send(f"Removed {user.mention} (`{user.id}`) from allowed MCP actors.")
 
-    @mcp_group.command(name="timeout")
+    @GuildCommands.hermes_mcp.command(name="timeout")
     async def mcp_timeout(self, ctx: commands.Context, seconds: float) -> None:
         """Set default MCP cog command execution timeout in seconds (`1`-`60`)."""
         if not 1 <= seconds <= 60:
@@ -245,7 +233,7 @@ def _attach_mcp_commands() -> None:
         await self.refresh_mcp_policy()
         await ctx.send(f"MCP command timeout set to `{seconds:.1f}s`.")
 
-    @mcp_group.command(name="config")
+    @GuildCommands.hermes_mcp.command(name="config")
     async def mcp_config_snippet(self, ctx: commands.Context) -> None:
         """Print the ``~/.hermes/config.yaml`` snippet for connecting Hermes to Redbot MCP."""
         port = int(await self.config.relay_port())
@@ -261,25 +249,3 @@ def _attach_mcp_commands() -> None:
             "Add this to `~/.hermes/config.yaml` (uses `GATEWAY_RELAY_SECRET` from `~/.hermes/.env`):\n"
             f"```yaml\n{yaml_snippet}\n```"
         )
-
-    for fn in (
-        mcp_view,
-        mcp_toggle,
-        mcp_mode,
-        mcp_allowcog,
-        mcp_denycog,
-        mcp_removecog,
-        mcp_allowcmd,
-        mcp_denycmd,
-        mcp_removecmd,
-        mcp_discordwrites,
-        mcp_deliver,
-        mcp_allowactor,
-        mcp_denyactor,
-        mcp_timeout,
-        mcp_config_snippet,
-    ):
-        setattr(MCPCommands, fn.callback.__name__, fn)
-
-
-_attach_mcp_commands()
