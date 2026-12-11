@@ -96,10 +96,16 @@ if [[ -n "$HERMES_REPO" ]]; then
       fi
     fi
     HERMES_DISABLE_LAZY_INSTALLS=1 PYTHONPATH="${REPO_ROOT}:${HERMES_REPO}:${PY_DEPS_314}" HERMES_AGENT_PATH="${HERMES_REPO}" \
-      "$HERMES_PY" -m pytest "${REPO_ROOT}/hermes/tests/test_hermes_integration.py" -v "${PYTEST_ARGS[@]}"
+      "$HERMES_PY" -m pytest \
+      "${REPO_ROOT}/hermes/tests/test_hermes_integration.py" \
+      "${REPO_ROOT}/hermes/tests/test_hermes_mcp_integration.py" \
+      -v "${PYTEST_ARGS[@]}"
   elif command -v python3 >/dev/null 2>&1 && python3 -c "import pytest, websockets, ruamel.yaml" >/dev/null 2>&1; then
     PYTHONPATH="${REPO_ROOT}:${HERMES_REPO}" HERMES_AGENT_PATH="${HERMES_REPO}" \
-      python3 -m pytest "${REPO_ROOT}/hermes/tests/test_hermes_integration.py" -v "${PYTEST_ARGS[@]}"
+      python3 -m pytest \
+      "${REPO_ROOT}/hermes/tests/test_hermes_integration.py" \
+      "${REPO_ROOT}/hermes/tests/test_hermes_mcp_integration.py" \
+      -v "${PYTEST_ARGS[@]}"
   else
     echo "Error: could not find a Python runtime with hermes-agent dependencies. Set HERMES_PYTHON." >&2
     exit 1

@@ -7,13 +7,14 @@ import aiohttp
 import pytest
 
 from hermes.auth import make_upgrade_token
+from hermes.mcp_protocol import MCPServerHandler
 from hermes.media_store import MediaStore
 from hermes.protocol import encode_frame, parse_ndjson_chunk
 from hermes.relay_server import RelayServer
 
 
 @asynccontextmanager
-async def _running_relay():
+async def _running_relay(*, mcp_enabled: bool = True):
     received_actions: list[dict] = []
 
     async def on_outbound(action: dict) -> dict:
@@ -26,6 +27,10 @@ async def _running_relay():
             return {"success": True, "chat_info": {"name": "general", "type": "group"}}
         return {"success": True}
 
+    async def on_mcp_tool(name: str, args: dict):
+        return {"ok": True, "tool": name, "args": args}, False
+
+    mcp_handler = MCPServerHandler(on_mcp_tool)
     secret = "test-relay-secret-1234567890"
     server = RelayServer(
         host="127.0.0.1",
@@ -35,6 +40,8 @@ async def _running_relay():
         bot_id="999",
         media_store=MediaStore(max_bytes=1024),
         on_outbound=on_outbound,
+        on_mcp=mcp_handler.handle_payload,
+        mcp_enabled=mcp_enabled,
     )
     await server.start()
     base_url = f"http://127.0.0.1:{server.bound_port}"
@@ -214,3 +221,69 @@ class TestRelayServerWireFlow:
                 )
                 assert pol.status == 200
                 assert server.last_policy == {"platform": "discord", "requireAddress": True}
+
+
+class TestRelayServerMCPHttp:
+    @pytest.mark.asyncio
+    async def test_mcp_streamable_http_auth_and_jsonrpc(self):
+        async with _running_relay() as (server, base_url, secret, _):
+            async with aiohttp.ClientSession() as session:
+                health = await session.get(f"{base_url}/health")
+                assert (await health.json())["mcp_enabled"] is True
+
+                # HEAD / GET return 405 with Allow header for Streamable HTTP preflight.
+                head = await session.head(f"{base_url}/mcp")
+                assert head.status == 405
+                assert "POST" in head.headers.get("Allow", "")
+
+                # POST without / with bad Bearer token returns 401.
+                unauth = await session.post(f"{base_url}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+                assert unauth.status == 401
+                bad = await session.post(
+                    f"{base_url}/mcp",
+                    headers={"Authorization": "Bearer wrong"},
+                    json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                )
+                assert bad.status == 401
+
+                # Static shared secret and signed HMAC bearer tokens both work.
+                static_hdrs = {"Authorization": f"Bearer {secret}"}
+                init_resp = await session.post(
+                    f"{base_url}/mcp",
+                    headers=static_hdrs,
+                    json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                )
+                assert init_resp.status == 200
+                assert (await init_resp.json())["result"]["protocolVersion"] == "2025-06-18"
+
+                notif_resp = await session.post(
+                    f"{base_url}/mcp",
+                    headers=static_hdrs,
+                    json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                )
+                assert notif_resp.status == 202
+
+                hmac_tok = make_upgrade_token("gw-test", secret, ttl_seconds=300)
+                call_resp = await session.post(
+                    f"{base_url}/mcp",
+                    headers={"Authorization": f"Bearer {hmac_tok}"},
+                    json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "redbot_list_cogs"}},
+                )
+                assert call_resp.status == 200
+                assert (await call_resp.json())["result"]["isError"] is False
+
+                delete_resp = await session.delete(f"{base_url}/mcp", headers=static_hdrs)
+                assert delete_resp.status == 200
+
+    @pytest.mark.asyncio
+    async def test_mcp_disabled_returns_404(self):
+        async with _running_relay(mcp_enabled=False) as (server, base_url, secret, _):
+            async with aiohttp.ClientSession() as session:
+                health = await session.get(f"{base_url}/health")
+                assert (await health.json())["mcp_enabled"] is False
+                resp = await session.post(
+                    f"{base_url}/mcp",
+                    headers={"Authorization": f"Bearer {secret}"},
+                    json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                )
+                assert resp.status == 404
