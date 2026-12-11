@@ -132,15 +132,15 @@ fi
 DEPS_DIR="${REPO_ROOT}/.cache/py311-test-deps"
 mkdir -p "$DEPS_DIR"
 
-if ! docker run --rm -v "${REPO_ROOT}:/work" -w /work \
+if ! docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "${REPO_ROOT}:/work" -w /work \
   -e PYTHONPATH="/work:/work/.cache/py311-test-deps" \
   "$DOCKER_IMAGE" python3 -c "import pytest, pytest_asyncio, cryptography" >/dev/null 2>&1; then
   echo "Caching Python 3.11 test dependencies into .cache/py311-test-deps..."
-  docker run --rm -v "${REPO_ROOT}:/work" -w /work "$DOCKER_IMAGE" \
-    python3 -m pip install --quiet --target /work/.cache/py311-test-deps pytest pytest-asyncio cryptography
+  docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "${REPO_ROOT}:/work" -w /work "$DOCKER_IMAGE" \
+    python3 -m pip install --quiet --no-cache-dir --target /work/.cache/py311-test-deps pytest pytest-asyncio cryptography
 fi
 
 echo "Running tests in Docker image '$DOCKER_IMAGE': ${TEST_PATHS[*]}"
-exec docker run --rm -v "${REPO_ROOT}:/work" -w /work \
+exec docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "${REPO_ROOT}:/work" -w /work \
   -e PYTHONPATH="/work:/work/.cache/py311-test-deps" \
-  "$DOCKER_IMAGE" python3 -m pytest --import-mode=importlib "${TEST_PATHS[@]}" -v "${PYTEST_ARGS[@]}"
+  "$DOCKER_IMAGE" python3 -m pytest -o cache_dir=/tmp/pytest_cache --import-mode=importlib "${TEST_PATHS[@]}" -v "${PYTEST_ARGS[@]}"

@@ -34,6 +34,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install Red-DiscordBot cryptography pytest pytest-asyncio
 
+      - name: Compile-check Python syntax
+        run: python -m compileall -q hermes fcfinance
+
       - name: Validate info.json manifests
         run: |
           python - <<'EOF'
@@ -134,11 +137,12 @@ jobs:
           sys.path.insert(0, str(Path(".").resolve()))
           sys.meta_path.insert(0, _BlockDiscordRedbotFinder())
 
-          # Stub bare package entry because hermes/__init__.py imports Redbot's setup types.
-          hermes_pkg = types.ModuleType("hermes")
-          hermes_pkg.__path__ = [str(Path("hermes").resolve())]
-          hermes_pkg.__package__ = "hermes"
-          sys.modules["hermes"] = hermes_pkg
+          # Stub bare package entries because __init__.py imports Redbot's setup types.
+          for pkg_name in ("hermes", "fcfinance"):
+              pkg = types.ModuleType(pkg_name)
+              pkg.__path__ = [str(Path(pkg_name).resolve())]
+              pkg.__package__ = pkg_name
+              sys.modules[pkg_name] = pkg
 
           pure_modules = (
               "hermes.auth",
@@ -149,6 +153,11 @@ jobs:
               "hermes.mcp_policy",
               "hermes.mcp_protocol",
               "hermes.relay_server",
+              "fcfinance.models",
+              "fcfinance.auth",
+              "fcfinance.api",
+              "fcfinance.formatting",
+              "fcfinance.poller",
           )
           for mod_name in pure_modules:
               importlib.import_module(mod_name)
@@ -172,7 +181,7 @@ jobs:
         # request that deletes or silently skips tests cannot pass on a smaller suite.
         # Raise the floor when tests are added.
         env:
-          MINIMUM_VALIDATION_TESTS: "145"
+          MINIMUM_VALIDATION_TESTS: "148"
         run: |
           python - <<'EOF'
           import os
