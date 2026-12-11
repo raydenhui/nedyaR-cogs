@@ -181,6 +181,13 @@ class RelayCommands:
             value="Enabled (`/mcp`)" if srv.mcp_enabled else "Disabled",
             inline=True,
         )
+        profile_policy = await self.refresh_profile_policy()
+        routing_text = (
+            f"Active ({profile_policy.rule_count} rules)"
+            if profile_policy.rule_count
+            else "Single profile (default)"
+        )
+        embed.add_field(name="Profile Routing", value=routing_text, inline=True)
         await ctx.send(embed=embed)
 
     @GuildCommands.hermes_relay.command(name="env")
@@ -262,6 +269,25 @@ class RelayCommands:
         roles = ", ".join(f"`{rid}`" for rid in policy.allowed_roles) or "None"
         embed = discord.Embed(title="Hermes Global DM Policy", color=await ctx.embed_colour())
         embed.add_field(name="Mode", value=f"`{policy.mode}`", inline=True)
+        profile_policy = await self.refresh_profile_policy()
+        owner_prof = (
+            f"`{profile_policy.dm_owner_profile}`"
+            if profile_policy.dm_owner_profile
+            else "`default` (unpinned)"
+        )
+        default_prof = (
+            f"`{profile_policy.dm_default_profile}`"
+            if profile_policy.dm_default_profile
+            else "`default` (unpinned)"
+        )
+        embed.add_field(name="Owner DM Profile", value=owner_prof, inline=True)
+        embed.add_field(name="Default DM Profile", value=default_prof, inline=True)
+        if profile_policy.dm_user_profiles:
+            embed.add_field(
+                name="Per-User DM Overrides",
+                value=f"{len(profile_policy.dm_user_profiles)} configured (see `[p]hermes profile view`)",
+                inline=False,
+            )
         embed.add_field(name="Allowed Users", value=users, inline=False)
         embed.add_field(name="Allowed Role IDs", value=roles, inline=False)
         await ctx.send(embed=embed)

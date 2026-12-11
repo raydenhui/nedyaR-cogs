@@ -442,6 +442,13 @@ class TestCogCommandBinding:
         assert len(Hermes.hermes_mcp.commands) == 15
         bad_mcp = [cmd.name for cmd in Hermes.hermes_mcp.commands if "ctx" in cmd.params]
         bad_relay = [cmd.name for cmd in Hermes.hermes_relay.commands if "ctx" in cmd.params]
+        bad_profile = [cmd.name for cmd in Hermes.hermes_profile.commands if "ctx" in cmd.params]
         assert bad_mcp == []
         assert bad_relay == []
+        assert bad_profile == []
+        assert len(Hermes.hermes_profile.commands) == 8
         assert list(Hermes.hermes_mcp.all_commands["allowcog"].params.keys()) == ["cog_name"]
+        assert list(Hermes.hermes_profile.all_commands["owner"].params.keys()) == ["profile"]
+        assert list(Hermes.hermes_profile.all_commands["user"].params.keys()) == ["user", "profile"]
+        assert list(Hermes.hermes_profile.all_commands["guild"].params.keys()) == ["profile", "guild_id"]
+        assert list(Hermes.hermes_profile.all_commands["channel"].params.keys()) == ["profile", "channel"]

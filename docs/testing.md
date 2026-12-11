@@ -81,6 +81,9 @@ Then reload the cog in Discord (`[p]reload hermes`) and run through this checkli
 7. Test embedded MCP cog control (if `mcp_servers.redbot` is configured):
    - Verify `/health` shows `"mcp_enabled": true`.
    - Ask Hermes to list cogs/guilds and run an allowlisted cog command (e.g., `Audio` or `FCFinance`).
+8. Test multi-profile routing (if >1 Hermes profile exists on the host):
+   - Configure `[p]hermes profile owner default` and `[p]hermes profile guilddefault sandbox`.
+   - Confirm owner DM runs in the `default` session/environment and test guild channel messages run in the `sandbox` profile (`terminal.backend: docker`, without host MCP tools).
 
 **If it fails**
 - No response: check `[p]hermes view`, `[p]hermes relay status`, and `curl http://127.0.0.1:<port>/health`.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections import OrderedDict
-from typing import Iterable
+from typing import Iterable, Optional
 
 import discord
 from redbot.core import Config, commands
@@ -18,7 +18,14 @@ from .mcp_bridge import RedbotMCPBridge
 from .mcp_policy import MCPPolicy
 from .mcp_protocol import MCPServerHandler
 from .media_store import MediaStore
-from .policy import DMPolicy, GuildPolicy, is_user_authorized_dm, is_user_authorized_guild
+from .policy import (
+    DMPolicy,
+    GuildPolicy,
+    ProfileRoutingPolicy,
+    is_user_authorized_dm,
+    is_user_authorized_guild,
+    resolve_target_profile,
+)
 from .relay_server import RelayServer
 
 log = logging.getLogger("red.nedyar.hermes")
@@ -42,6 +49,12 @@ DEFAULT_GLOBAL: dict[str, object] = {
     "mcp_default_deliver_to_channel": False,
     "mcp_allowed_actors": [],
     "mcp_command_timeout": 15.0,
+    "profile_dm_owner": None,
+    "profile_dm_default": None,
+    "profile_dm_users": {},
+    "profile_guild_default": None,
+    "profile_guilds": {},
+    "profile_channels": {},
 }
 
 DEFAULT_GUILD: dict[str, object] = {
@@ -92,6 +105,7 @@ class Hermes(
 
         self._guild_policies: dict[int, GuildPolicy] = {}
         self._mcp_policy = MCPPolicy()
+        self._profile_policy = ProfileRoutingPolicy()
         self._seen_message_ids: OrderedDict[int, None] = OrderedDict()
         self.media_store = MediaStore()
         self.bridge = DiscordBridge(
@@ -116,6 +130,7 @@ class Hermes(
         for gid, data in all_guilds.items():
             self._guild_policies[int(gid)] = GuildPolicy.from_mapping(data)
         await self.refresh_mcp_policy()
+        await self.refresh_profile_policy()
 
         bot_id = str(self.bot.user.id) if getattr(self.bot, "user", None) else ""
         if bot_id:
@@ -159,6 +174,7 @@ class Hermes(
             bot_id=bot_id,
         )
         await self.refresh_mcp_policy()
+        await self.refresh_profile_policy()
         await self.relay_server.start()
 
     async def stop_relay(self) -> None:
@@ -197,6 +213,38 @@ class Hermes(
         self._mcp_policy = policy
         self.relay_server.update_mcp(enabled=policy.enabled)
         return policy
+
+    def get_profile_policy(self) -> ProfileRoutingPolicy:
+        """Return cached global ProfileRoutingPolicy."""
+        return self._profile_policy
+
+    async def refresh_profile_policy(self) -> ProfileRoutingPolicy:
+        """Reload global ProfileRoutingPolicy from Red Config."""
+        data = await self.config.all()
+        policy = ProfileRoutingPolicy.from_mapping(data)
+        self._profile_policy = policy
+        return policy
+
+    async def resolve_profile_for_scope(
+        self,
+        *,
+        user: discord.abc.User,
+        guild_id: Optional[int] = None,
+        channel_id: Optional[int] = None,
+        parent_channel_id: Optional[int] = None,
+        is_owner: Optional[bool] = None,
+    ) -> Optional[str]:
+        """Resolve the configured Hermes profile name for a DM, guild, or channel."""
+        policy = self.get_profile_policy()
+        owner_flag = is_owner if is_owner is not None else await self.bot.is_owner(user)
+        return resolve_target_profile(
+            policy,
+            user_id=user.id,
+            is_owner=bool(owner_flag),
+            guild_id=guild_id,
+            channel_id=channel_id,
+            parent_channel_id=parent_channel_id,
+        )
 
     def get_mutual_role_ids(self, user: discord.abc.User) -> Iterable[int]:
         """Collect role IDs held by ``user`` across mutual guilds for DM allowlist checks."""

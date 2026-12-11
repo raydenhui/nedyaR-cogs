@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, ABCMeta, abstractmethod
+from typing import Optional
 
 from discord.ext.commands.cog import CogMeta
 from redbot.core.bot import Red
@@ -12,7 +13,7 @@ from .mcp_bridge import RedbotMCPBridge
 from .mcp_policy import MCPPolicy
 from .mcp_protocol import MCPServerHandler
 from .media_store import MediaStore
-from .policy import DMPolicy, GuildPolicy
+from .policy import DMPolicy, GuildPolicy, ProfileRoutingPolicy
 from .relay_server import RelayServer
 
 
@@ -75,4 +76,27 @@ class MixinMeta(ABC):
     @abstractmethod
     async def refresh_mcp_policy(self) -> MCPPolicy:
         """Reload global MCPPolicy from Red Config and sync RelayServer."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_profile_policy(self) -> ProfileRoutingPolicy:
+        """Return cached global ProfileRoutingPolicy."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def refresh_profile_policy(self) -> ProfileRoutingPolicy:
+        """Reload global ProfileRoutingPolicy from Red Config."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def resolve_profile_for_scope(
+        self,
+        *,
+        user,
+        guild_id: Optional[int] = None,
+        channel_id: Optional[int] = None,
+        parent_channel_id: Optional[int] = None,
+        is_owner: Optional[bool] = None,
+    ) -> Optional[str]:
+        """Resolve the configured Hermes profile name for a DM, guild, or channel."""
         raise NotImplementedError

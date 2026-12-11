@@ -280,3 +280,37 @@ class TestBridgeInboundAndSlash:
         assert ev["reply_to"]["is_own"] is True
         assert ev["media"][0]["kind"] == "image"
         assert ev["context"][0]["text"] == "nearby msg"
+        assert "profile" not in ev["source"]
+
+    def test_profile_stamping_on_message_slash_and_prompt_events(self):
+        bridge, _bot, channel, _ = _make_bridge()
+        user = types.SimpleNamespace(id=42, display_name="Ray", name="ray")
+        msg = types.SimpleNamespace(
+            id=778,
+            channel=channel,
+            guild=channel.guild,
+            author=user,
+            attachments=[],
+            reference=None,
+        )
+        untagged = bridge.build_message_event(msg, cleaned_text="hi", is_command=False, profile="   ")
+        assert "profile" not in untagged["source"]
+
+        tagged = bridge.build_message_event(msg, cleaned_text="hi", is_command=False, profile=" SandBox ")
+        assert tagged["source"]["profile"] == "sandbox"
+
+        interaction = types.SimpleNamespace(
+            id=888,
+            guild_id=channel.guild.id,
+            channel=channel,
+            user=user,
+            message=types.SimpleNamespace(id=887),
+        )
+        slash_ev = bridge.build_interaction_command_event(interaction, "/status", profile="default")
+        assert slash_ev["source"]["profile"] == "default"
+
+        prompt_ev = bridge.build_prompt_response_event(interaction, "p1", "once", profile="sandbox")
+        assert prompt_ev["source"]["profile"] == "sandbox"
+
+        untagged_slash = bridge.build_interaction_command_event(interaction, "/status")
+        assert "profile" not in untagged_slash["source"]

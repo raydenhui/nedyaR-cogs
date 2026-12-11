@@ -3,11 +3,16 @@
 from hermes.policy import (
     DMPolicy,
     GuildPolicy,
+    PROFILE_NAME_RE,
+    ProfileRoutingPolicy,
     clean_bot_mentions,
     evaluate_dm_message,
     evaluate_guild_message,
     is_user_authorized_dm,
     is_user_authorized_guild,
+    is_valid_profile_name,
+    normalize_profile_name,
+    resolve_target_profile,
 )
 
 BOT_ID = 999
@@ -228,3 +233,82 @@ class TestDMPolicy:
         assert d.admit is True
         assert d.is_command is True
         assert d.cleaned_text == "/status"
+
+
+class TestProfileRoutingPolicy:
+    def test_normalize_and_validate_profile_names(self):
+        assert normalize_profile_name(None) is None
+        assert normalize_profile_name("   ") is None
+        assert normalize_profile_name(True) is None
+        assert normalize_profile_name(" SandBox_1 ") == "sandbox_1"
+
+        for valid in ("default", "sandbox", "dev-1_a", "a" * 64):
+            assert PROFILE_NAME_RE.match(valid)
+            assert is_valid_profile_name(valid) is True
+
+        for invalid in ("", None, "   ", "../escape", "dev/1", "with space", "-lead", "_lead", "a" * 65):
+            assert is_valid_profile_name(invalid) is False
+
+    def test_from_mapping_filters_invalid_values_and_counts_rules(self):
+        policy = ProfileRoutingPolicy.from_mapping(
+            {
+                "profile_dm_owner": " Default ",
+                "profile_dm_default": "../bad",
+                "profile_dm_users": {
+                    "10": "vip",
+                    "not-an-int": "sandbox",
+                    "20": "bad slash",
+                    30: "sandbox",
+                },
+                "profile_guild_default": "sandbox",
+                "profile_guilds": {"100": "ops", "101": ""},
+                "profile_channels": {"200": "trusted"},
+            }
+        )
+        assert policy.dm_owner_profile == "default"
+        assert policy.dm_default_profile is None
+        assert policy.dm_user_map() == {10: "vip", 30: "sandbox"}
+        assert policy.guild_default_profile == "sandbox"
+        assert policy.guild_map() == {100: "ops"}
+        assert policy.channel_map() == {200: "trusted"}
+        assert policy.rule_count == 6
+
+    def test_resolve_target_profile_dm_precedence(self):
+        empty = ProfileRoutingPolicy()
+        assert resolve_target_profile(empty, user_id=1, is_owner=True) is None
+        assert resolve_target_profile(empty, user_id=2, is_owner=False) is None
+
+        policy = ProfileRoutingPolicy(
+            dm_owner_profile="default",
+            dm_default_profile="sandbox",
+            dm_user_profiles=((1, "ops"), (555, "vip")),
+        )
+        assert resolve_target_profile(policy, user_id=999, is_owner=True) == "default"
+        assert resolve_target_profile(policy, user_id=2, is_owner=False) == "sandbox"
+        assert resolve_target_profile(policy, user_id=555, is_owner=False) == "vip"
+        assert resolve_target_profile(policy, user_id=1, is_owner=True) == "ops"
+
+    def test_resolve_target_profile_guild_precedence_and_owner_isolation(self):
+        policy = ProfileRoutingPolicy(
+            dm_owner_profile="default",
+            guild_default_profile="sandbox",
+            guild_profiles=((10, "guildprof"),),
+            channel_profiles=((200, "chanprof"), (201, "threadprof")),
+        )
+        # Bot owner inside an un-overridden guild still gets guild fallback ("sandbox").
+        assert resolve_target_profile(policy, user_id=1, is_owner=True, guild_id=99, channel_id=999) == "sandbox"
+        assert resolve_target_profile(policy, user_id=2, is_owner=False, guild_id=10, channel_id=100) == "guildprof"
+        assert resolve_target_profile(policy, user_id=2, is_owner=False, guild_id=10, channel_id=200) == "chanprof"
+        # Thread inherits parent channel override unless overridden itself.
+        assert (
+            resolve_target_profile(
+                policy, user_id=2, is_owner=False, guild_id=10, channel_id=202, parent_channel_id=200
+            )
+            == "chanprof"
+        )
+        assert (
+            resolve_target_profile(
+                policy, user_id=2, is_owner=False, guild_id=10, channel_id=201, parent_channel_id=200
+            )
+            == "threadprof"
+        )

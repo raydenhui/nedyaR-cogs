@@ -27,6 +27,7 @@ HARD_BLOCKED_COMMANDS: frozenset[str] = frozenset(
         "hermes relay secret",
         "hermes relay env",
         "hermes mcp",
+        "hermes profile",
     }
 )
 

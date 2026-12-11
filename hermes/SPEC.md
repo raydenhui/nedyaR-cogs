@@ -1,6 +1,6 @@
 # Hermes Red-DiscordBot Cog Specification
 
-Version: 2.1.0
+Version: 2.2.0
 
 ## 1. Overview
 
@@ -21,7 +21,7 @@ The `hermes` cog embeds a native Hermes Agent Relay connector (`gateway/relay/` 
 - `hermes/auth.py` — HMAC-SHA256 bearer token signer and verifier matching Hermes `gateway/relay/auth.py`.
 - `hermes/protocol.py` — Relay v1 `CapabilityDescriptor`, NDJSON frame encode/parse helpers, `hp1:<prompt_id>:<option_id>` button token codec, attachment kind classifier, typed `/cmd` parser, and Discord 2000-character fence-safe splitter.
 - `hermes/media_store.py` — Bounded in-memory media buffer (`MediaStore`) and `/relay/media/{id}` path helper.
-- `hermes/policy.py` — Pure dataclasses (`GuildPolicy`, `DMPolicy`) and pure message admission, mention stripping, auto-threading, and backfill decision logic.
+- `hermes/policy.py` — Pure dataclasses (`GuildPolicy`, `DMPolicy`, `ProfileRoutingPolicy`) and pure message admission, mention stripping, auto-threading, backfill, and multi-profile routing decision logic (`resolve_target_profile`).
 - `hermes/mcp_policy.py` — Pure `MCPPolicy`, `HARD_BLOCKED_COMMANDS`, fail-closed cog/command evaluation, actor authorization, and recursive secret scrubbing (`scrub_obj`).
 - `hermes/mcp_protocol.py` — Pure JSON-RPC 2.0 Streamable HTTP MCP protocol handler (`MCPServerHandler`) and the 10 Redbot tool schemas (`MCP_TOOLS`).
 - `hermes/mcp_bridge.py` — Redbot live bridge (`RedbotMCPBridge`, `CapturedContext`, `_SyntheticMessage`) providing Discord inspection, command-tree discovery, captured cog command invocation, and guarded Discord write tools.
@@ -29,7 +29,7 @@ The `hermes` cog embeds a native Hermes Agent Relay connector (`gateway/relay/` 
 - `hermes/discord_bridge.py` — Translates Discord messages, button/slash interactions, attachments, and history backfill to Relay events and executes Relay outbound ops on Discord channels and threads.
 - `hermes/listener.py` — Discord `on_message` and `on_interaction` listeners driving policy evaluation, eager auto-threading, backfill, and Relay dispatch.
 - `hermes/hermes.py` — Core `Hermes` cog class, Red `Config` schema, policy cache, and Relay lifecycle (`cog_load`, `cog_unload`, `start_relay`, `stop_relay`, `restart_relay`).
-- `hermes/commands/` — Owner Relay & DM configuration (`relay_cmds.py`), owner MCP policy commands (`mcp_cmds.py`), admin guild & user DM commands (`guild_cmds.py`), and the `/hermes` `app_commands.Group` (`slash_cmds.py`).
+- `hermes/commands/` — Owner Relay & DM configuration (`relay_cmds.py`), owner MCP policy commands (`mcp_cmds.py`), owner multi-profile routing commands (`profile_cmds.py`), admin guild & user DM commands (`guild_cmds.py`), and the `/hermes` `app_commands.Group` (`slash_cmds.py`).
 
 ## 3. Relay Wire Contract & Server
 
@@ -100,7 +100,7 @@ The `hello` frame advertises `platform: "discord"` and supported `outbound` oper
 - **`command_mode` defaults to `"allowlist"`** with empty `allowed_cogs` and `allowed_commands`. Modes: `"disabled"`, `"allowlist"`, `"all_safe"`.
 - **`allow_discord_writes` defaults to `False`.** `redbot_send_message`, `redbot_manage_role`, and `redbot_manage_channel` reject calls until enabled by the bot owner.
 - **`HARD_BLOCKED_COMMANDS` are always rejected**, even under `all_safe` mode or explicit allowlists (matched by exact name or prefix):
-  `eval`, `debug`, `py`, `repl`, `mock`, `mockmsg`, `su`, `sudo`, `shutdown`, `restart`, `set token`, `set api`, `set owner`, `set addowner`, `set removeowner`, `hermes relay secret`, `hermes relay env`, `hermes mcp`.
+  `eval`, `debug`, `py`, `repl`, `mock`, `mockmsg`, `su`, `sudo`, `shutdown`, `restart`, `set token`, `set api`, `set owner`, `set addowner`, `set removeowner`, `hermes relay secret`, `hermes relay env`, `hermes mcp`, `hermes profile`.
 - **Actor authorization:** Defaults to Redbot owners only; additional user IDs require `[p]hermes mcp allowactor`.
 - **Secret scrubbing:** `RedbotMCPBridge` scrubs `relay_secret`, `mcp_secret`, and `bot.http.token` from all tool outputs before serialization.
 
@@ -128,6 +128,16 @@ When an accepted guild channel message qualifies for auto-threading (`auto_threa
   - `"all"` — all non-bot DM users.
   - `"disabled"` — rejects all non-owner DMs.
 - Guild messages ignore Redbot command invocations (`bot.valid_group`/`get_context`) and respect `ignored_channels`. Hermes typed commands (`/new`, `/stop`, `/model`, `/status`, `/approve`, etc.) typed as plain messages in authorized channels/DMs are parsed and forwarded to Hermes.
+
+### Multi-Profile Routing
+
+`ProfileRoutingPolicy` stamps `source["profile"]` on inbound `MessageEvent`, `/hermes` slash command, thread creation, and `hp1:` button prompt payloads when a matching rule applies (omitted when `None` so single-profile payloads stay unchanged):
+
+- **Valid profile IDs:** normalized lowercase slugs matching `^[a-z0-9][a-z0-9_-]{0,63}$`.
+- **DM precedence:** per-user DM override (`profile_dm_users`) > owner DM profile (`profile_dm_owner` when `is_owner=True`) > default DM profile (`profile_dm_default`) > `None`.
+- **Guild precedence:** channel or thread override (`profile_channels[channel_id]`) > parent channel override (`profile_channels[parent_channel_id]`) > guild override (`profile_guilds[guild_id]`) > global guild default (`profile_guild_default`) > `None`. Guild routing ignores `is_owner` so owners stay in the channel's configured profile inside shared servers.
+- **Authorization boundary:** All routing maps live in global Config and are editable only by Redbot owners (`@commands.is_owner()`), never guild admins; `hermes profile` is in `HARD_BLOCKED_COMMANDS` for MCP.
+- **Host prerequisite:** Hermes Gateway only enforces `source.profile` when multiplex mode is active (more than one profile created on the Hermes host). When multiplexing is off, Hermes clears `source.profile` and executes on the default profile.
 
 ### Slash Command Coexistence
 
@@ -157,6 +167,12 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `mcp_default_deliver_to_channel`: `False`
 - `mcp_allowed_actors`: `[]`
 - `mcp_command_timeout`: `15.0`
+- `profile_dm_owner`: `None` (Hermes profile for bot-owner DMs)
+- `profile_dm_default`: `None` (fallback Hermes profile for non-owner DMs)
+- `profile_dm_users`: `{}` (map of `user_id` string -> profile name)
+- `profile_guild_default`: `None` (fallback Hermes profile for guilds without an override)
+- `profile_guilds`: `{}` (map of `guild_id` string -> profile name)
+- `profile_channels`: `{}` (map of `channel_id`/`thread_id` string -> profile name)
 
 ### Guild
 
@@ -212,6 +228,13 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `[p]hermes mcp allowactor | denyactor <user>`
 - `[p]hermes mcp timeout <seconds>` (`1`-`60`)
 - `[p]hermes mcp config`
+- `[p]hermes profile view | guide`
+- `[p]hermes profile owner <profile|reset>`
+- `[p]hermes profile dm <profile|reset>`
+- `[p]hermes profile user <user> <profile|reset>`
+- `[p]hermes profile guilddefault <profile|reset>`
+- `[p]hermes profile guild <profile|reset> [guild_id]`
+- `[p]hermes profile channel <profile|reset> [channel]`
 
 ### Guild Admin (`[p]hermes`)
 

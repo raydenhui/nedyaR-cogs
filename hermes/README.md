@@ -5,6 +5,7 @@ Native [Hermes Agent](https://hermes-agent.nousresearch.com/) Discord integratio
 - **One bot, full Discord integration** — uses your Red bot as Hermes's native Discord adapter across guild channels, threads, and DMs
 - **Flexible routing & auto-threading** — configure mention-only or free-response channels, ignored or no-thread channels, and history backfill
 - **General Redbot cog control via MCP** — hosts a Streamable HTTP `/mcp` server inside Redbot so Hermes can inspect Discord servers, channels, voice state, and history, discover commands from any loaded cog (`Audio`, `Mod`, `Admin`, `FCFinance`, etc.), and run allowlisted commands directly
+- **Multi-profile isolation** — route owner DMs, specific users, servers, and channels to separate Hermes profiles (`source.profile`), such as keeping your owner DM on `default` while isolating guild users in a Docker-sandboxed `sandbox` profile
 - **Fail-closed access control** — guild chat requires explicit user/role allowlisting (or `allow all true`), DMs enforce owner DM policy, and MCP execution defaults to `allowlist` + read-only Discord writes unless enabled by the owner
 - **Interactive Discord UX** — typing indicators, status/progress reactions, fence-safe 2000-character splitting, interactive clarify/approval buttons, media uploads, typed `/cmd` commands, and `/hermes` slash commands
 
@@ -84,6 +85,32 @@ See [SPEC.md](SPEC.md) for the full specification.
    [p]hermes mcp view
    ```
 
+5. **Optional multi-profile isolation (owner DM vs Docker sandbox)** — route untrusted chats to an isolated Hermes profile with a Docker terminal sandbox and no host MCP access:
+
+   On the Hermes host, create the secondary profile and set its terminal backend to `docker`:
+
+   ```sh
+   hermes profile create sandbox
+   hermes -p sandbox config set terminal.backend docker
+   ```
+
+   Leave `mcp_servers.redbot` out of `~/.hermes/profiles/sandbox/config.yaml` and do not copy `GATEWAY_RELAY_SECRET` into `~/.hermes/profiles/sandbox/.env`. Restart `hermes-gateway` so multiplex mode activates across both `default` and `sandbox` (Hermes ignores `source.profile` when only one profile exists on the host).
+
+   Then, as bot owner in Discord, configure routing:
+
+   ```
+   [p]hermes profile owner default
+   [p]hermes profile dm sandbox
+   [p]hermes profile guilddefault sandbox
+   [p]hermes profile view
+   ```
+
+   Precedence order:
+   - **DMs:** per-user override > owner DM profile > default DM profile > unpinned (`default`).
+   - **Guilds:** channel or parent-channel override > guild override > global guild default > unpinned (`default`). Guild routing is strictly location-scoped so even bot owners stay sandboxed inside shared guild channels.
+
+   Only the bot owner can change `[p]hermes profile` rules, and `hermes profile` is hard-blocked from MCP `redbot_run_command`.
+
 ## Commands
 
 | Command | Level | Description |
@@ -106,6 +133,13 @@ See [SPEC.md](SPEC.md) for the full specification.
 | `[p]hermes mcp discordwrites \| deliver <on\|off>` | Owner | Toggle direct Discord writes or default channel delivery |
 | `[p]hermes mcp allowactor \| denyactor <user>` | Owner | Manage non-owner users allowed as MCP command actors |
 | `[p]hermes mcp timeout <seconds>` | Owner | Set MCP command timeout (`1`-`60` seconds) |
+| `[p]hermes profile view \| guide` | Owner | Show all profile routing rules, or print sandbox setup steps |
+| `[p]hermes profile owner <profile\|reset>` | Owner | Route bot-owner DMs to a Hermes profile |
+| `[p]hermes profile dm <profile\|reset>` | Owner | Set default profile for non-owner DMs |
+| `[p]hermes profile user <user> <profile\|reset>` | Owner | Override DM profile for a specific Discord user |
+| `[p]hermes profile guilddefault <profile\|reset>` | Owner | Set fallback profile for all guilds without an override |
+| `[p]hermes profile guild <profile\|reset> [guild_id]` | Owner | Route current or specified guild to a profile |
+| `[p]hermes profile channel <profile\|reset> [channel]` | Owner | Route a channel or thread (and child threads) to a profile |
 | `[p]hermes toggle` | Admin | Enable/disable Hermes in this guild |
 | `[p]hermes channel add \| remove \| list` | Admin | Manage enabled text channels |
 | `[p]hermes freeresponse add \| remove \| list` | Admin | Channels where Hermes replies without `@mention` |

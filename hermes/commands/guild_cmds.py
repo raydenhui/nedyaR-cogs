@@ -67,6 +67,11 @@ class GuildCommands:
     async def hermes_mcp(self, ctx: commands.Context) -> None:
         """Manage the embedded Redbot MCP server and cog-control policy (bot owner only)."""
 
+    @hermes.group(name="profile")
+    @commands.is_owner()
+    async def hermes_profile(self, ctx: commands.Context) -> None:
+        """Route Discord DMs, servers, and channels to Hermes Agent profiles (bot owner only)."""
+
     @hermes.command(name="toggle")
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
@@ -454,6 +459,27 @@ class GuildCommands:
         )
         embed.add_field(name="Allowed Users", value=users, inline=True)
         embed.add_field(name="Allowed Roles", value=roles, inline=True)
+
+        profile_policy = await self.refresh_profile_policy()
+        guild_profiles = profile_policy.guild_map()
+        if ctx.guild.id in guild_profiles:
+            profile_line = f"`{guild_profiles[ctx.guild.id]}` (guild override)"
+        elif profile_policy.guild_default_profile:
+            profile_line = f"`{profile_policy.guild_default_profile}` (global guild default)"
+        else:
+            profile_line = "`default` (unpinned)"
+        chan_overrides = []
+        for cid, pname in profile_policy.channel_profiles:
+            ch = ctx.guild.get_channel_or_thread(cid)
+            if ch is not None:
+                chan_overrides.append(f"{ch.mention} -> `{pname}`")
+        if chan_overrides:
+            joined = ", ".join(chan_overrides)
+            if len(joined) > 850:
+                joined = joined[:847] + "..."
+            profile_line += f"\nChannel overrides: {joined}"
+        embed.add_field(name="Hermes Profile", value=profile_line, inline=False)
+
         await ctx.send(embed=embed)
 
 

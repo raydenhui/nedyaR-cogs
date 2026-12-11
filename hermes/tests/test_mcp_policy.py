@@ -56,7 +56,7 @@ class TestEvaluateMCPCommand:
             enabled=True,
             command_mode="all_safe",
             allowed_cogs=("core", "dev", "hermes"),
-            allowed_commands=("eval", "hermes mcp view", "set token"),
+            allowed_commands=("eval", "hermes mcp view", "hermes profile view", "set token"),
         )
         for sample in (
             "eval",
@@ -70,6 +70,8 @@ class TestEvaluateMCPCommand:
             "hermes relay env",
             "hermes mcp",
             "hermes mcp mode all_safe",
+            "hermes profile",
+            "hermes profile guilddefault default",
         ):
             decision = evaluate_mcp_command(sample, "Core", policy)
             assert not decision.allowed
@@ -77,6 +79,7 @@ class TestEvaluateMCPCommand:
 
         assert "eval" in HARD_BLOCKED_COMMANDS
         assert "hermes mcp" in HARD_BLOCKED_COMMANDS
+        assert "hermes profile" in HARD_BLOCKED_COMMANDS
 
     def test_disabled_endpoint_or_command_mode_blocks_everything(self):
         disabled_ep = MCPPolicy(enabled=False, command_mode="all_safe")

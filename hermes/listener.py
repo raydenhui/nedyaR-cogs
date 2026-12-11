@@ -78,10 +78,12 @@ class HermesListener:
             log.debug("Dropping DM inbound: Relay gateway is disconnected")
             return
 
+        profile = await self.resolve_profile_for_scope(user=message.author, is_owner=is_owner)
         event = self.bridge.build_message_event(
             message,
             cleaned_text=decision.cleaned_text,
             is_command=decision.is_command,
+            profile=profile,
         )
         await self.relay_server.push_inbound(event)
 
@@ -165,6 +167,13 @@ class HermesListener:
                 policy.history_backfill_limit,
             )
 
+        profile = await self.resolve_profile_for_scope(
+            user=message.author,
+            guild_id=message.guild.id,
+            channel_id=channel.id,
+            parent_channel_id=parent_id,
+            is_owner=is_owner,
+        )
         event = self.bridge.build_message_event(
             message,
             cleaned_text=decision.cleaned_text,
@@ -174,6 +183,7 @@ class HermesListener:
             auto_thread_initial_name=auto_thread_initial_name,
             context=context,
             context_error=context_error,
+            profile=profile,
         )
         await self.relay_server.push_inbound(event)
 
@@ -220,5 +230,14 @@ class HermesListener:
 
         prompt_id, option_id = decoded
         await interaction.response.defer()
-        event = self.bridge.build_prompt_response_event(interaction, prompt_id, option_id)
+        channel = interaction.channel
+        profile = await self.resolve_profile_for_scope(
+            user=interaction.user,
+            guild_id=getattr(interaction, "guild_id", None),
+            channel_id=getattr(channel, "id", None),
+            parent_channel_id=getattr(channel, "parent_id", None),
+        )
+        event = self.bridge.build_prompt_response_event(
+            interaction, prompt_id, option_id, profile=profile
+        )
         await self.relay_server.push_inbound(event)
