@@ -167,7 +167,7 @@ class GoogleSheetsClient:
         return parse_submarines(kpi, roster, stock)
 
     async def fetch_ledger(self, spreadsheet_id: str) -> list[LedgerEntry]:
-        ranges = [f"'{LEDGER_SHEET}'!A4:K500"]
+        ranges = [f"'{LEDGER_SHEET}'!A4:K"]
         (rows,) = await self.batch_get(spreadsheet_id, ranges)
         return parse_ledger(rows)
 

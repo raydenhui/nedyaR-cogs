@@ -27,6 +27,7 @@ from ..models import (
     parse_gil,
     parse_loan_tail,
 )
+from ..server_api import ServerApiError, ServerNotConfiguredError
 
 log = logging.getLogger("red.nedyar.fcfinance")
 
@@ -34,14 +35,24 @@ log = logging.getLogger("red.nedyar.fcfinance")
 class FinanceCommands(MixinMeta):
     """Guild query, audit, and transaction logging commands for FCFinance."""
 
-    async def _require_client_and_sheet(
-        self, ctx: commands.Context
-    ) -> Optional[tuple]:
+    async def _require_backend(self, ctx: commands.Context) -> Optional[tuple]:
+        backend = await self.get_guild_backend(ctx.guild)
+        if backend == "server":
+            client, server_url = await self.get_guild_server_client(ctx.guild)
+            if not client or not client.is_configured or not server_url:
+                await ctx.send(
+                    "CompanyLedger-Server is selected, but URL or API key is missing. "
+                    "Ask an admin to run `[p]fcfinance config server <url> <api_key>`."
+                )
+                return None
+            return ("server", client, server_url)
+
         sheet_id = await self.get_guild_sheet_id(ctx.guild)
         if not sheet_id:
             await ctx.send(
                 "No Google Sheet is configured for this server. "
-                "Ask an admin to run `[p]fcfinance config sheet <spreadsheet_id_or_url>`."
+                "Ask an admin to run `[p]fcfinance config sheet <spreadsheet_id_or_url>` "
+                "or `[p]fcfinance config server <url> <api_key>`."
             )
             return None
 
@@ -53,17 +64,19 @@ class FinanceCommands(MixinMeta):
             )
             return None
 
-        return client, sheet_id
+        return ("sheets", client, sheet_id)
 
     async def _send_api_error(self, ctx: commands.Context, exc: Exception) -> None:
-        if isinstance(exc, SheetsNotConfiguredError):
+        if isinstance(exc, (SheetsNotConfiguredError, ServerNotConfiguredError)):
             await ctx.send(str(exc))
         elif isinstance(exc, SheetsAuthError):
             await ctx.send(f"Google authentication failed: {exc}")
         elif isinstance(exc, SheetsApiError):
             await ctx.send(f"Google Sheets API error: {exc}")
+        elif isinstance(exc, ServerApiError):
+            await ctx.send(f"CompanyLedger-Server API error: {exc}")
         elif isinstance(exc, (aiohttp.ClientError, asyncio.TimeoutError)):
-            await ctx.send(f"Network error contacting Google Sheets: {exc}")
+            await ctx.send(f"Network error contacting backend: {exc}")
         else:
             log.exception("Unexpected error in fcfinance command", exc_info=exc)
             await ctx.send(f"Unexpected error: {exc}")
@@ -71,65 +84,83 @@ class FinanceCommands(MixinMeta):
     @commands.group(name="fcfinance", aliases=["fcf"], invoke_without_command=True)
     @commands.guild_only()
     async def fcfinance(self, ctx: commands.Context):
-        """View and log FFXIV Free Company finances synced with Google Sheets."""
+        """View and log FFXIV Free Company finances synced with CompanyLedger-Server or Google Sheets."""
         await self.fc_status(ctx)
 
     @fcfinance.command(name="status", aliases=["overview"])
     @commands.guild_only()
     async def fc_status(self, ctx: commands.Context):
         """Show current treasury KPIs, chest balance, and latest audit status."""
-        pair = await self._require_client_and_sheet(ctx)
-        if pair is None:
+        ctx_backend = await self._require_backend(ctx)
+        if ctx_backend is None:
             return
-        client, sheet_id = pair
+        backend, client, target = ctx_backend
         form_url = await self.config.guild(ctx.guild).form_url()
 
         async with ctx.typing():
             try:
-                overview = await client.fetch_overview(sheet_id)
+                if backend == "server":
+                    overview, fc_name = await client.fetch_overview()
+                    spec = build_overview_embed(
+                        overview, "", form_url=form_url, fc_name=fc_name, dashboard_url=target
+                    )
+                else:
+                    overview = await client.fetch_overview(target)
+                    spec = build_overview_embed(overview, target, form_url=form_url)
             except Exception as exc:
                 await self._send_api_error(ctx, exc)
                 return
 
-        spec = build_overview_embed(overview, sheet_id, form_url=form_url)
         await ctx.send(embed=to_discord_embed(spec))
 
     @fcfinance.command(name="members", aliases=["loans"])
     @commands.guild_only()
     async def fc_members(self, ctx: commands.Context):
         """Show member deposit shares, totals, and active loans."""
-        pair = await self._require_client_and_sheet(ctx)
-        if pair is None:
+        ctx_backend = await self._require_backend(ctx)
+        if ctx_backend is None:
             return
-        client, sheet_id = pair
+        backend, client, target = ctx_backend
 
         async with ctx.typing():
             try:
-                total, members, active_loans = await client.fetch_members(sheet_id)
+                if backend == "server":
+                    total, members, active_loans = await client.fetch_members()
+                    spec = build_members_embed(
+                        total, members, active_loans, "", fc_name="Free Company", dashboard_url=target
+                    )
+                else:
+                    total, members, active_loans = await client.fetch_members(target)
+                    spec = build_members_embed(total, members, active_loans, target)
             except Exception as exc:
                 await self._send_api_error(ctx, exc)
                 return
 
-        spec = build_members_embed(total, members, active_loans, sheet_id)
         await ctx.send(embed=to_discord_embed(spec))
 
     @fcfinance.command(name="subs", aliases=["submarines", "fleet"])
     @commands.guild_only()
     async def fc_subs(self, ctx: commands.Context):
         """Show submersible ROI, 4-sub fleet roster, and MRM / Ceruleum stock."""
-        pair = await self._require_client_and_sheet(ctx)
-        if pair is None:
+        ctx_backend = await self._require_backend(ctx)
+        if ctx_backend is None:
             return
-        client, sheet_id = pair
+        backend, client, target = ctx_backend
 
         async with ctx.typing():
             try:
-                fleet = await client.fetch_submarines(sheet_id)
+                if backend == "server":
+                    fleet = await client.fetch_submarines()
+                    spec = build_submarines_embed(
+                        fleet, "", fc_name="Free Company", dashboard_url=target
+                    )
+                else:
+                    fleet = await client.fetch_submarines(target)
+                    spec = build_submarines_embed(fleet, target)
             except Exception as exc:
                 await self._send_api_error(ctx, exc)
                 return
 
-        spec = build_submarines_embed(fleet, sheet_id)
         await ctx.send(embed=to_discord_embed(spec))
 
     @fcfinance.command(name="recent", aliases=["ledger"])
@@ -137,30 +168,39 @@ class FinanceCommands(MixinMeta):
     async def fc_recent(self, ctx: commands.Context, count: int = 10):
         """Show the most recent Ledger transactions (1-25, default 10)."""
         count = max(1, min(25, count))
-        pair = await self._require_client_and_sheet(ctx)
-        if pair is None:
+        ctx_backend = await self._require_backend(ctx)
+        if ctx_backend is None:
             return
-        client, sheet_id = pair
+        backend, client, target = ctx_backend
 
         async with ctx.typing():
             try:
-                entries = await client.fetch_ledger(sheet_id)
+                if backend == "server":
+                    entries = await client.fetch_ledger()
+                    spec = build_recent_embed(
+                        entries, count, "", fc_name="Free Company", dashboard_url=target
+                    )
+                else:
+                    entries = await client.fetch_ledger(target)
+                    spec = build_recent_embed(entries, count, target)
             except Exception as exc:
                 await self._send_api_error(ctx, exc)
                 return
 
-        spec = build_recent_embed(entries, count, sheet_id)
         await ctx.send(embed=to_discord_embed(spec))
 
     @fcfinance.command(name="form")
     @commands.guild_only()
     async def fc_form(self, ctx: commands.Context):
-        """Show links to the Google Form submission portal and Google Sheet."""
+        """Show links to the self-hosted Web UI, Google Form portal, or Google Sheet."""
         guild_conf = self.config.guild(ctx.guild)
+        server_url = await guild_conf.server_url()
         sheet_id = await guild_conf.spreadsheet_id()
         form_url = await guild_conf.form_url()
 
         lines = []
+        if server_url:
+            lines.append(f"**CompanyLedger-Server Web UI:** {server_url}")
         if form_url:
             lines.append(f"**Submission Form:** {form_url}")
         if sheet_id:
@@ -168,7 +208,7 @@ class FinanceCommands(MixinMeta):
                 f"**Finance Sheet:** https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
             )
         if not lines:
-            await ctx.send("Neither a Google Form URL nor a Sheet ID is configured yet.")
+            await ctx.send("No CompanyLedger-Server URL, Google Form URL, or Sheet ID is configured yet.")
             return
         await ctx.send("\n".join(lines))
 
@@ -181,7 +221,7 @@ class FinanceCommands(MixinMeta):
         *,
         notes: str = "",
     ):
-        """Record an in-game Company Chest Gil audit (`Overview!B58:D58, H58`).
+        """Record an in-game Company Chest Gil audit.
 
         Examples:
         `[p]fcfinance audit 24814682`
@@ -201,31 +241,39 @@ class FinanceCommands(MixinMeta):
             await ctx.send("Actual chest Gil cannot be negative.")
             return
 
-        pair = await self._require_client_and_sheet(ctx)
-        if pair is None:
+        ctx_backend = await self._require_backend(ctx)
+        if ctx_backend is None:
             return
-        client, sheet_id = pair
+        backend, client, target = ctx_backend
 
         auditor = ctx.author.display_name
         async with ctx.typing():
             try:
-                result = await client.record_chest_audit(
-                    sheet_id,
-                    actual_gil=amount,
-                    audited_by=auditor,
-                    notes=notes,
-                )
+                if backend == "server":
+                    result = await client.record_chest_audit(
+                        actual_gil=amount,
+                        audited_by=auditor,
+                        notes=notes,
+                    )
+                    spec = build_audit_embed(result, "", dashboard_url=target)
+                else:
+                    result = await client.record_chest_audit(
+                        target,
+                        actual_gil=amount,
+                        audited_by=auditor,
+                        notes=notes,
+                    )
+                    spec = build_audit_embed(result, target)
             except Exception as exc:
                 await self._send_api_error(ctx, exc)
                 return
 
-        spec = build_audit_embed(result, sheet_id)
         await ctx.send(embed=to_discord_embed(spec))
 
     @fcfinance.group(name="log")
     @commands.guild_only()
     async def fc_log(self, ctx: commands.Context):
-        """Log a transaction directly to FormRecord(Current).
+        """Log a transaction to the active backend.
 
         Quote multi-word names or categories in Discord commands, for example:
         `[p]fcf log deposit "nedyaR Sol" 1m Monthly dues`
@@ -239,19 +287,23 @@ class FinanceCommands(MixinMeta):
             await ctx.send("You do not have permission to log FC transactions.")
             return
 
-        pair = await self._require_client_and_sheet(ctx)
-        if pair is None:
+        ctx_backend = await self._require_backend(ctx)
+        if ctx_backend is None:
             return
-        client, sheet_id = pair
+        backend, client, target = ctx_backend
 
         async with ctx.typing():
             try:
-                await client.append_transaction(sheet_id, tx)
+                if backend == "server":
+                    await client.append_transaction(tx)
+                    spec = build_log_confirmation_embed(tx, "", dashboard_url=target)
+                else:
+                    await client.append_transaction(target, tx)
+                    spec = build_log_confirmation_embed(tx, target)
             except Exception as exc:
                 await self._send_api_error(ctx, exc)
                 return
 
-        spec = build_log_confirmation_embed(tx, sheet_id)
         await ctx.send(embed=to_discord_embed(spec))
 
     @fc_log.command(name="deposit")
