@@ -9,7 +9,7 @@ Every pure module (`auth`, `protocol`, `media_store`, `policy`, `mcp_policy`, `m
 - Put tests under `<cog>/tests/` named `test_<area>.py`.
 - Each test file checks one behavior per test with explicit value assertions.
 - Tests must work even when `redbot` is not installed directly on the host. Each `<cog>/tests/conftest.py` provides minimal `redbot` module stubs when `redbot` is missing from `sys.modules`.
-- `./scripts/test.sh` runs Tier 1 inside the `redbot-redbot` Docker container when Python 3.11 + `redbot` are not present on the host, caching `pytest`, `pytest-asyncio`, and `cryptography` under `.cache/py311-test-deps/`.
+- `./scripts/test.sh` runs Tier 1 inside the `redbot-redbot` Docker container when Python 3.11 + `redbot` are not present on the host, caching `pytest` and `pytest-asyncio` under `.cache/py311-test-deps/`.
 
 Run all tests:
 
@@ -106,7 +106,7 @@ Then reload the cog in Discord (`[p]reload hermes`) and run through this checkli
 
 ### `fcfinance` Live Discord Checklist
 
-For changes to `fcfinance` commands, embeds, Google Sheets API mapping, `CompanyLedger-Server` API mapping, or polling:
+For changes to `fcfinance` commands, embeds, `CompanyLedger-Server` API mapping, or polling:
 
 ```sh
 ./scripts/deploy-dev.sh --cog fcfinance --container redbot
@@ -119,21 +119,19 @@ Then reload the cog in Discord (`[p]reload fcfinance`) and run through this chec
 
 **Setup**
 - Cog deployed and loaded (`[p]load fcfinance` or `[p]reload fcfinance`).
-- **Google Sheets backend (default / temporary)**: Google Service Account JSON key configured via `[p]fcfinance setup serviceaccount` (in DMs), target spreadsheet linked via `[p]fcfinance config sheet <spreadsheet_id_or_url>`, and verified with `[p]fcfinance setup test`.
-- **CompanyLedger-Server backend (self-hosted)**: Server URL and `discord_bot` API key configured via `[p]fcfinance config server <url> <api_key>`, backend set via `[p]fcfinance config backend server`, and verified with `[p]fcfinance setup test`.
+- Server URL and `discord_bot` API key configured via `[p]fcfinance config server <url> <api_key>`, and verified with `[p]fcfinance setup test`.
 
 **Steps & Expected**
 1. Run query commands (`[p]fcf status`, `[p]fcf members`, `[p]fcf subs`, `[p]fcf recent`):
-   - Each returns a formatted embed matching the configured backend without errors.
+   - Each returns a formatted embed from `CompanyLedger-Server` without errors.
 2. Run `[p]fcf audit <gil> [notes]` as an authorized logger/admin:
-   - Updates `Overview!B58:D58` and `H58` (Sheets) or posts `/api/v1/audits` (Server), reads back variance, and reflects match or variance color.
+   - Posts `/api/v1/audits`, reads back variance, and reflects match or variance color.
 3. Run `[p]fcf log deposit|income|expense|loan|repay ...`:
-   - Appends a 27-column row to `FormRecord(Current)` (Sheets) or posts `/api/v1/transactions` (Server) and posts a confirmation embed.
-4. Configure `[p]fcf config channel #channel` and `[p]fcf config poll 1`, then add a new row:
-   - Cold-start poll seeds existing entries without spamming; subsequent poll posts only the new Ledger row embed.
+   - Posts `/api/v1/transactions` and posts a confirmation embed.
+4. Configure `[p]fcf config channel #channel` and `[p]fcf config poll 1`, then add a new transaction:
+   - Cold-start poll seeds existing entries without spamming; subsequent poll posts only the new transaction embed.
 
 **If it fails**
-- Authentication error (Sheets): re-run `[p]fcfinance setup test` and confirm the Service Account email has **Editor** permission on the sheet.
-- Authentication error (Server): re-run `[p]fcfinance setup test` and confirm the API key has `discord_bot` scope and the URL is reachable from the Redbot container.
+- Authentication error: re-run `[p]fcfinance setup test` and confirm the API key has `discord_bot` scope and the URL is reachable from the Redbot container.
 - Command permission error: check `[p]fcfinance config view` for the configured `logrole` or run as server Admin.
 ```

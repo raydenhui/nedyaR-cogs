@@ -134,10 +134,10 @@ mkdir -p "$DEPS_DIR"
 
 if ! docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "${REPO_ROOT}:/work" -w /work \
   -e PYTHONPATH="/work:/work/.cache/py311-test-deps" \
-  "$DOCKER_IMAGE" python3 -c "import pytest, pytest_asyncio, cryptography" >/dev/null 2>&1; then
+  "$DOCKER_IMAGE" python3 -c "import pytest, pytest_asyncio" >/dev/null 2>&1; then
   echo "Caching Python 3.11 test dependencies into .cache/py311-test-deps..."
   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "${REPO_ROOT}:/work" -w /work "$DOCKER_IMAGE" \
-    python3 -m pip install --quiet --no-cache-dir --target /work/.cache/py311-test-deps pytest pytest-asyncio cryptography
+    python3 -m pip install --quiet --no-cache-dir --target /work/.cache/py311-test-deps pytest pytest-asyncio
 fi
 
 echo "Running tests in Docker image '$DOCKER_IMAGE': ${TEST_PATHS[*]}"

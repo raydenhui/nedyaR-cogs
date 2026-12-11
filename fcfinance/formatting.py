@@ -39,10 +39,6 @@ class EmbedSpec:
     url: Optional[str] = None
 
 
-def sheet_url(spreadsheet_id: str) -> str:
-    return f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit"
-
-
 def _tx_color(tx_type: str, details: str = "") -> int:
     t = tx_type.lower()
     if "deposit" in t or "income" in t:
@@ -60,10 +56,8 @@ def _tx_color(tx_type: str, details: str = "") -> int:
 
 def build_overview_embed(
     overview: OverviewSnapshot,
-    spreadsheet_id: str,
-    form_url: Optional[str] = None,
     *,
-    fc_name: str = "Astrovalian",
+    fc_name: str = "Free Company",
     dashboard_url: Optional[str] = None,
 ) -> EmbedSpec:
     fields: list[EmbedFieldSpec] = [
@@ -93,19 +87,13 @@ def build_overview_embed(
             EmbedFieldSpec("Latest Chest Audit", " · ".join(audit_lines), False)
         )
 
-    if form_url:
-        fields.append(
-            EmbedFieldSpec("Submit Transaction", f"[Open Submission Portal]({form_url})", False)
-        )
-
-    target_url = dashboard_url or (sheet_url(spreadsheet_id) if spreadsheet_id else None)
     return EmbedSpec(
         title=f"{fc_name} — Free Company Treasury",
         description=overview.metadata,
         color=COLOR_BLUE,
         fields=tuple(fields),
-        footer=overview.reconciliation_summary or "Synced from Overview",
-        url=target_url,
+        footer=overview.reconciliation_summary or "Synced from CompanyLedger-Server",
+        url=dashboard_url,
     )
 
 
@@ -113,9 +101,8 @@ def build_members_embed(
     total: Optional[MemberSummary],
     members: Sequence[MemberSummary],
     active_loans: Sequence[ActiveLoan],
-    spreadsheet_id: str,
     *,
-    fc_name: str = "Astrovalian",
+    fc_name: str = "Free Company",
     dashboard_url: Optional[str] = None,
 ) -> EmbedSpec:
     fields: list[EmbedFieldSpec] = []
@@ -160,22 +147,20 @@ def build_members_embed(
         )
         color = COLOR_GREEN
 
-    target_url = dashboard_url or (sheet_url(spreadsheet_id) if spreadsheet_id else None)
     return EmbedSpec(
         title=f"{fc_name} — Members & Loans",
         description="Auto-synced member capital shares and loan balances.",
         color=color,
         fields=tuple(fields),
-        footer="Synced from Members",
-        url=target_url,
+        footer="Synced from CompanyLedger-Server",
+        url=dashboard_url,
     )
 
 
 def build_submarines_embed(
     fleet: SubmarineFleetSnapshot,
-    spreadsheet_id: str,
     *,
-    fc_name: str = "Astrovalian",
+    fc_name: str = "Free Company",
     dashboard_url: Optional[str] = None,
 ) -> EmbedSpec:
     fields: list[EmbedFieldSpec] = [
@@ -217,33 +202,30 @@ def build_submarines_embed(
         stock_text += f" · Checked {stock.last_checked} by {stock.checked_by}"
     fields.append(EmbedFieldSpec("Workshop Consumables", stock_text[:1024], False))
 
-    target_url = dashboard_url or (sheet_url(spreadsheet_id) if spreadsheet_id else None)
     return EmbedSpec(
         title=f"{fc_name} — Submersible Fleet & ROI",
         description="Workshop investment recovery, 4-sub fleet, and consumable stock.",
         color=COLOR_TEAL,
         fields=tuple(fields),
-        footer="Synced from Submarines",
-        url=target_url,
+        footer="Synced from CompanyLedger-Server",
+        url=dashboard_url,
     )
 
 
 def build_recent_embed(
     entries: Sequence[LedgerEntry],
     count: int,
-    spreadsheet_id: str,
     *,
-    fc_name: str = "Astrovalian",
+    fc_name: str = "Free Company",
     dashboard_url: Optional[str] = None,
 ) -> EmbedSpec:
-    target_url = dashboard_url or (sheet_url(spreadsheet_id) if spreadsheet_id else None)
     selected = list(reversed(entries[-count:]))
     if not selected:
         return EmbedSpec(
             title=f"{fc_name} — Recent Transactions",
             description="No transactions found in the Ledger.",
             color=COLOR_SLATE,
-            url=target_url,
+            url=dashboard_url,
         )
 
     lines = []
@@ -259,13 +241,12 @@ def build_recent_embed(
         description="\n".join(lines)[:4096],
         color=COLOR_BLUE,
         footer=f"Total ledger entries: {len(entries)}",
-        url=target_url,
+        url=dashboard_url,
     )
 
 
 def build_new_transaction_embed(
     entry: LedgerEntry,
-    spreadsheet_id: str,
     *,
     dashboard_url: Optional[str] = None,
 ) -> EmbedSpec:
@@ -280,20 +261,18 @@ def build_new_transaction_embed(
     if entry.details:
         fields.append(EmbedFieldSpec("Details", entry.details[:1024], False))
 
-    target_url = dashboard_url or (sheet_url(spreadsheet_id) if spreadsheet_id else None)
     return EmbedSpec(
         title=f"New FC Transaction: {entry.tx_type}",
         description=f"Scope: **{entry.scope or 'Standard'}** · Amount: **{entry.amount} Gil**",
         color=_tx_color(entry.tx_type, entry.details),
         fields=tuple(fields),
         footer=f"Submitted: {entry.submitted or entry.date}",
-        url=target_url,
+        url=dashboard_url,
     )
 
 
 def build_audit_embed(
     result: AuditResult,
-    spreadsheet_id: str,
     *,
     dashboard_url: Optional[str] = None,
 ) -> EmbedSpec:
@@ -319,30 +298,18 @@ def build_audit_embed(
     if result.notes:
         fields.append(EmbedFieldSpec("Notes", result.notes[:1024], False))
 
-    target_url = dashboard_url or (sheet_url(spreadsheet_id) if spreadsheet_id else None)
-    desc = (
-        "Saved append-only audit on CompanyLedger-Server."
-        if dashboard_url
-        else "Updated manual audit cells (`Overview!B58:D58, H58`)."
-    )
-    footer = (
-        "Variance computed against CompanyLedger-Server ledger"
-        if dashboard_url
-        else "Formula variance evaluated automatically by Google Sheets"
-    )
     return EmbedSpec(
         title="Company Chest Audit Recorded",
-        description=desc,
+        description="Saved append-only audit on CompanyLedger-Server.",
         color=color,
         fields=tuple(fields),
-        footer=footer,
-        url=target_url,
+        footer="Variance computed against CompanyLedger-Server ledger",
+        url=dashboard_url,
     )
 
 
 def build_log_confirmation_embed(
     tx: TransactionInput,
-    spreadsheet_id: str,
     *,
     dashboard_url: Optional[str] = None,
 ) -> EmbedSpec:
@@ -369,22 +336,11 @@ def build_log_confirmation_embed(
     if tx.details:
         fields.append(EmbedFieldSpec("Details", tx.details[:1024], False))
 
-    target_url = dashboard_url or (sheet_url(spreadsheet_id) if spreadsheet_id else None)
-    desc = (
-        "Recorded transaction on CompanyLedger-Server."
-        if dashboard_url
-        else "Appended directly to `FormRecord(Current)`."
-    )
-    footer = (
-        "Treasury KPIs and web UI updated immediately"
-        if dashboard_url
-        else "Ledger, Overview, and Members tabs recalculate automatically"
-    )
     return EmbedSpec(
         title=f"Logged {label}",
-        description=desc,
+        description="Recorded transaction on CompanyLedger-Server.",
         color=_tx_color(label, tx.details),
         fields=tuple(fields),
-        footer=footer,
-        url=target_url,
+        footer="Treasury KPIs and web UI updated immediately",
+        url=dashboard_url,
     )

@@ -45,5 +45,5 @@ body:
       label: Logs or error output (optional)
       description: >
         Paste relevant log lines or tracebacks. Always redact Discord bot tokens,
-        GATEWAY_RELAY_SECRET, REDBOT_MCP_SECRET, Economy webhook secrets, and Google
-        Service Account JSON keys before posting.
+        GATEWAY_RELAY_SECRET, REDBOT_MCP_SECRET, Economy webhook secrets, and
+        CompanyLedger-Server API keys before posting.

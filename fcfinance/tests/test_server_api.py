@@ -32,8 +32,8 @@ async def _start_mock_server():
             return web.json_response({"error": "invalid or revoked api key"}, status=401)
         return web.json_response(
             {
-                "fc_name": "Starlight FC",
-                "world": "Tonberry",
+                "fc_name": "Seventh Dawn",
+                "world": "Balmung",
                 "total_records": 12,
                 "last_transaction_date": "2026-12-11",
                 "total_assets_gil": 15_000_000,
@@ -47,7 +47,7 @@ async def _start_mock_server():
                 "reconciliation_ok": True,
                 "latest_audit": {
                     "audit_date": "2026-12-11",
-                    "audited_by": "nedyaR Sol",
+                    "audited_by": "Tataru Taru",
                     "actual_gil": 14_000_000,
                     "expected_gil": 14_000_000,
                     "variance_gil": 0,
@@ -73,7 +73,7 @@ async def _start_mock_server():
                 },
                 "members": [
                     {
-                        "name": "Ando Ryuuu",
+                        "name": "Urianger Augurelt",
                         "total_deposit_gil": 5_000_000,
                         "share_percent": 25.0,
                         "deposit_count": 1,
@@ -86,7 +86,7 @@ async def _start_mock_server():
                 ],
                 "active_loans": [
                     {
-                        "member": "Ando Ryuuu",
+                        "member": "Urianger Augurelt",
                         "principal_gil": 1_000_000,
                         "due_date": "2026-12-10",
                         "overdue_days": 1,
@@ -125,7 +125,7 @@ async def _start_mock_server():
                     "total_ceruleum": 999,
                     "fc_credits": 50_000,
                     "captured_at": "2026-12-11T09:00:00Z",
-                    "captured_by": "nedyaR Sol",
+                    "captured_by": "Tataru Taru",
                     "restock_status": "Stock OK",
                 },
             }
@@ -219,37 +219,37 @@ async def test_server_client_reads_and_formats_all_endpoints():
         assert health["status"] == "ok"
 
         ov, fc_name = await client.fetch_overview()
-        assert fc_name == "Starlight FC"
+        assert fc_name == "Seventh Dawn"
         assert ov.chest_balance == "14,000,000"
         assert ov.audit_status == "Matched"
         assert headers[0] == "Bearer cl_bot_secret"
-        ov_embed = build_overview_embed(ov, "", fc_name=fc_name, dashboard_url=base_url)
-        assert ov_embed.title == "Starlight FC — Free Company Treasury"
+        ov_embed = build_overview_embed(ov, fc_name=fc_name, dashboard_url=base_url)
+        assert ov_embed.title == "Seventh Dawn — Free Company Treasury"
         assert ov_embed.url == base_url
 
         total, members, loans = await client.fetch_members()
         assert total is not None and total.status == "Has Arrears"
         assert len(members) == 1 and members[0].share == "25.0%"
         assert len(loans) == 1 and loans[0].total_owed == "1,100,000"
-        mem_embed = build_members_embed(total, members, loans, "", fc_name=fc_name, dashboard_url=base_url)
+        mem_embed = build_members_embed(total, members, loans, fc_name=fc_name, dashboard_url=base_url)
         assert mem_embed.url == base_url
 
         fleet = await client.fetch_submarines()
         assert fleet.roi == "25.0%"
         assert fleet.slots[0].name == "Nebula"
         assert fleet.stock.full_repairs_left == "20"
-        sub_embed = build_submarines_embed(fleet, "", fc_name=fc_name, dashboard_url=base_url)
+        sub_embed = build_submarines_embed(fleet, fc_name=fc_name, dashboard_url=base_url)
         assert sub_embed.url == base_url
 
         entries = await client.fetch_ledger()
         assert len(entries) == 1
         assert entries[0].chest_flow == "+450,000"
-        rec_embed = build_recent_embed(entries, 10, "", fc_name=fc_name, dashboard_url=base_url)
+        rec_embed = build_recent_embed(entries, 10, fc_name=fc_name, dashboard_url=base_url)
         assert rec_embed.url == base_url
 
-        audit = await client.record_chest_audit(14_000_000, "nedyaR Sol", "Nightly", "2026-12-11")
+        audit = await client.record_chest_audit(14_000_000, "Tataru Taru", "Nightly", "2026-12-11")
         assert audit.variance == 0
-        audit_embed = build_audit_embed(audit, "", dashboard_url=base_url)
+        audit_embed = build_audit_embed(audit, dashboard_url=base_url)
         assert "CompanyLedger-Server" in audit_embed.description
 
         tx = TransactionInput(
@@ -261,7 +261,7 @@ async def test_server_client_reads_and_formats_all_endpoints():
         )
         await client.append_transaction(tx)
         assert bodies[-1]["source"] == "discord"
-        tx_embed = build_log_confirmation_embed(tx, "", dashboard_url=base_url)
+        tx_embed = build_log_confirmation_embed(tx, dashboard_url=base_url)
         assert tx_embed.url == base_url
     finally:
         await client.close()
