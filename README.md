@@ -6,76 +6,103 @@ A collection of cogs for [Red-DiscordBot](https://github.com/Cog-Creators/Red-Di
 
 ### Hermes
 
-Link a [Hermes agent](https://hermes-agent.nousresearch.com/) API server to a Discord text channel and chat with the agent through your Red bot.
+Native [Hermes Agent](https://hermes-agent.nousresearch.com/) Discord integration embedded inside your Red bot. Instead of running a second standalone Discord bot token for Hermes, the cog hosts a local authenticated WebSocket + HTTP Relay server that Hermes Gateway connects into.
 
-- **One channel per guild** — an admin assigns a text channel; the agent responds to messages there
-- **Two trigger modes** — respond to every message (`all`) or only to mentions/replies (`mention`)
-- **Server-side conversation state** — conversations are managed by the Hermes gateway through named `/v1/responses` conversations; nothing is stored client-side beyond a conversation identifier
-- **Robust delivery** — per-channel request locking, typing indicators, paginated replies, and friendly error messages
+- **One bot, full Discord integration** — uses your Red bot as Hermes's native Discord adapter across guild channels, threads, and DMs
+- **Flexible routing & auto-threading** — configure mention-only or free-response channels, ignored or no-thread channels, and history backfill
+- **Fail-closed access control** — guild chat requires explicit user/role allowlisting (or `allow all true`) and DMs enforce owner DM policy; bot owners are always allowed
+- **Interactive Discord UX** — typing indicators, status/progress reactions, fence-safe 2000-character splitting, interactive clarify/approval buttons, media uploads, typed `/cmd` commands, and `/hermes` slash commands
 
 See [hermes/SPEC.md](hermes/SPEC.md) for the full specification.
 
 #### Installation
 
 ```
-[p]repo add nedyaR-cogs https://github.com/nedyaR/nedyaR-cogs
+[p]repo add nedyaR-cogs https://github.com/raydenhui/nedyaR-cogs
 [p]cog install nedyaR-cogs hermes
 [p]load hermes
 ```
 
 #### Requirements
 
-- Red-DiscordBot 3.5+ (Python 3.11)
-- A running Hermes agent gateway with the API server enabled ([docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server))
+- Red-DiscordBot 3.5+ (Python 3.11; no extra pip packages required)
+- Hermes Agent (`hermes-agent` gateway with `gateway/relay` support)
 
 #### Setup
 
-1. **Bot owner** — point the cog at your gateway:
+1. **Bot owner** — configure and start the local Relay server:
 
    ```
-   [p]hermes api url http://127.0.0.1:8642
-   [p]hermes api key <your-bearer-key>
-   [p]hermes api test
+   [p]hermes relay secret
+   [p]hermes relay status
    ```
 
-   `[p]hermes api test` calls the gateway's `/health` endpoint and reports success or the exact failure.
+   Running `[p]hermes relay secret` with no argument generates a 256-bit shared secret, starts the Relay server if needed, and DMs you the exact `GATEWAY_RELAY_*` variables for `~/.hermes/.env` (or prints `[p]hermes relay env` in DM on demand).
 
-2. **Guild admin** — assign a channel and enable:
+   **Docker note:** If Redbot runs inside a Docker container (for example with port mapping `42356:42356`) and Hermes Gateway runs on the Docker host, set Redbot's bind host to `0.0.0.0`:
 
    ```
-   [p]hermes channel #ai-chat
-   [p]hermes mode all
+   [p]hermes relay host 0.0.0.0
+   ```
+
+   Hermes Gateway on the host still dials `GATEWAY_RELAY_URL=ws://127.0.0.1:42356/relay`. Set `GATEWAY_RELAY_PLATFORMS=discord` and `GATEWAY_RELAY_BOT_IDS={"discord":{"botId":"<your_bot_user_id>"}}`, then start `hermes gateway`.
+
+2. **Guild admin** — enable channels, permissions, and toggle Hermes on:
+
+   ```
+   [p]hermes channel add #ai-chat
+   [p]hermes freeresponse add #ai-chat
+   [p]hermes allow user @YourUser
    [p]hermes toggle
    ```
 
-   The conversation starts fresh whenever the channel is reassigned, or on demand with `[p]hermes reset`.
+   By default `allow_all_users` is disabled (bot owners and allowlisted users/roles can chat). To open enabled channels to everyone in the server, run `[p]hermes allow all true`.
+
+3. **Optional slash commands** — enable Redbot's `/hermes` group (24 subcommands, safe alongside Redbot's built-in `/stop` and `/queue`):
+
+   ```
+   [p]slash enablecog hermes
+   [p]slash sync
+   ```
 
 #### Commands
 
 | Command | Level | Description |
 | --- | --- | --- |
-| `[p]hermes api url <url>` | Owner | Set the API server URL |
-| `[p]hermes api key <key>` | Owner | Set the bearer key (the command message is deleted) |
-| `[p]hermes api test` | Owner | Test the connection via `/health` |
-| `[p]hermes channel [#channel]` | Admin | Assign/unassign the agent's channel |
-| `[p]hermes toggle` | Admin | Enable/disable the agent in this server |
-| `[p]hermes mode [all\|mention]` | Admin | Set or view the trigger mode |
-| `[p]hermes reset` | Admin | Start a fresh conversation |
-| `[p]hermes view` | Admin | Show current settings |
+| `[p]hermes relay host <ip>` | Owner | Set Relay bind IP (`127.0.0.1` default, `0.0.0.0` for Docker) |
+| `[p]hermes relay port <port>` | Owner | Set Relay port (`42356` default) |
+| `[p]hermes relay gatewayid <id>` | Owner | Set expected Hermes gateway ID (`gw-redbot` default) |
+| `[p]hermes relay secret [secret]` | Owner | Generate or set Relay HMAC secret (DMs snippet) |
+| `[p]hermes relay autostart <on\|off>` | Owner | Auto-start Relay server when cog loads (`on` default) |
+| `[p]hermes relay start \| stop \| restart` | Owner | Start, stop, or restart the Relay server |
+| `[p]hermes relay status \| env` | Owner | Show connection status, or DM `.env` snippet |
+| `[p]hermes dm policy <mode>` | Owner | Set DM mode: `allowlist`, `optin`, `all`, or `disabled` |
+| `[p]hermes dm allowuser \| denyuser <user>` | Owner | Add/remove user from global DM allowlist |
+| `[p]hermes dm allowrole \| denyrole <role>` | Owner | Add/remove role from global DM allowlist |
+| `[p]hermes dm view` | Owner | View global DM access settings |
+| `[p]hermes toggle` | Admin | Enable/disable Hermes in this guild |
+| `[p]hermes channel add \| remove \| list` | Admin | Manage enabled text channels |
+| `[p]hermes freeresponse add \| remove \| list` | Admin | Channels where Hermes replies without `@mention` |
+| `[p]hermes ignore add \| remove \| list` | Admin | Ignored channels (also suppresses thread creation) |
+| `[p]hermes nothread add \| remove \| list` | Admin | Channels where Hermes replies inline without auto-threading |
+| `[p]hermes setting <key> <value>` | Admin | Configure `mention`, `threadmention`, `autothread`, `freeautothread`, `backfill`, `backfilllimit`, `reactions`, `ignoreothermentions`, `replymode`, `allowbots` |
+| `[p]hermes allow user \| role \| all` | Admin | Allow users/roles or toggle open guild access (`all true\|false`) |
+| `[p]hermes deny user \| role` | Admin | Remove user or role from guild allowlist |
+| `[p]hermes view` | Admin | Show current guild configuration |
+| `[p]hermesdm toggle \| view` | User | Opt in/out of Hermes DMs (`optin` mode) or view status |
+| `/hermes <subcommand>` | Discord Slash | Access `new`, `reset`, `model`, `reasoning`, `personality`, `status`, `stop`, `steer`, `queue`, `retry`, `undo`, `compress`, `title`, `resume`, `usage`, `btw`, `bg`, `branch`, `thread`, `sethome`, `approve`, `deny`, `help`, and `cmd` |
 
-#### Behavior notes
-
-- The bot never responds to other bots, DMs, or command invocations.
-- In `mention` mode the bot answers direct mentions (`<@id>` and `<@!id>`, stripped before sending) and replies to its own messages.
-- Replies longer than 2000 characters are automatically paginated.
-- If the gateway returns an error, times out, or is unreachable, the bot posts a human-readable message in the channel instead of failing silently.
+Typed Hermes slash commands (such as `/new`, `/stop`, `/model`, `/status`, `/approve`, `/branch`) sent as plain messages in authorized channels or DMs are also forwarded to Hermes.
 
 #### Development
 
-Run the test suite (requires Red-DiscordBot, which needs Python 3.11):
+Run all automated tests (uses Docker `redbot-redbot` Python 3.11 if needed) or cross-repo wire compatibility tests:
 
 ```
-py -3.11 -m pytest hermes/tests
+./scripts/test.sh
+./scripts/test.sh --cog hermes
+./scripts/test.sh --cog hermes --hermes-repo /path/to/hermes-agent
+./scripts/deploy-dev.sh --cog hermes --container redbot
 ```
 
 ### FCFinance
