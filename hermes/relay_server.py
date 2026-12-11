@@ -50,7 +50,7 @@ class RelayServer:
         self.gateway_id = gateway_id
         self.secret = secret
         self.bot_id = str(bot_id or "")
-        self.media_store = media_store or MediaStore()
+        self.media_store = media_store if media_store is not None else MediaStore()
         self._on_outbound = on_outbound
         self.label = label
 
