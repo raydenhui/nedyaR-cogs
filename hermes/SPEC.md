@@ -1,10 +1,10 @@
 # Hermes Red-DiscordBot Cog Specification
 
-Version: 2.0.0
+Version: 2.1.0
 
 ## 1. Overview
 
-The `hermes` cog embeds a native Hermes Agent Relay connector (`gateway/relay/` protocol v1) inside a Red-DiscordBot v3.5+ instance. Instead of running a second standalone Discord bot token for Hermes, Redbot hosts an authenticated local WebSocket and HTTP server (`RelayServer`) that Hermes Gateway dials into, exposing the Red bot as Hermes's native `Platform.DISCORD` adapter.
+The `hermes` cog embeds a native Hermes Agent Relay connector (`gateway/relay/` protocol v1) and a local Streamable HTTP MCP server (`/mcp`) inside a Red-DiscordBot v3.5+ instance. Instead of running a second standalone Discord bot token for Hermes, Redbot hosts an authenticated local WebSocket and HTTP server (`RelayServer`) that Hermes Gateway dials into, exposing the Red bot as Hermes's native `Platform.DISCORD` adapter and giving Hermes guarded MCP access to inspect Discord and control other loaded Redbot cogs.
 
 ### Non-goals
 
@@ -22,11 +22,14 @@ The `hermes` cog embeds a native Hermes Agent Relay connector (`gateway/relay/` 
 - `hermes/protocol.py` — Relay v1 `CapabilityDescriptor`, NDJSON frame encode/parse helpers, `hp1:<prompt_id>:<option_id>` button token codec, attachment kind classifier, typed `/cmd` parser, and Discord 2000-character fence-safe splitter.
 - `hermes/media_store.py` — Bounded in-memory media buffer (`MediaStore`) and `/relay/media/{id}` path helper.
 - `hermes/policy.py` — Pure dataclasses (`GuildPolicy`, `DMPolicy`) and pure message admission, mention stripping, auto-threading, and backfill decision logic.
-- `hermes/relay_server.py` — Embedded `aiohttp.web` server implementing `/relay`, `/relay/media`, `/relay/media/{id}`, `/relay/policy`, and `/health`.
+- `hermes/mcp_policy.py` — Pure `MCPPolicy`, `HARD_BLOCKED_COMMANDS`, fail-closed cog/command evaluation, actor authorization, and recursive secret scrubbing (`scrub_obj`).
+- `hermes/mcp_protocol.py` — Pure JSON-RPC 2.0 Streamable HTTP MCP protocol handler (`MCPServerHandler`) and the 10 Redbot tool schemas (`MCP_TOOLS`).
+- `hermes/mcp_bridge.py` — Redbot live bridge (`RedbotMCPBridge`, `CapturedContext`, `_SyntheticMessage`) providing Discord inspection, command-tree discovery, captured cog command invocation, and guarded Discord write tools.
+- `hermes/relay_server.py` — Embedded `aiohttp.web` server implementing `/relay`, `/relay/media`, `/relay/media/{id}`, `/relay/policy`, `/mcp`, and `/health`.
 - `hermes/discord_bridge.py` — Translates Discord messages, button/slash interactions, attachments, and history backfill to Relay events and executes Relay outbound ops on Discord channels and threads.
 - `hermes/listener.py` — Discord `on_message` and `on_interaction` listeners driving policy evaluation, eager auto-threading, backfill, and Relay dispatch.
 - `hermes/hermes.py` — Core `Hermes` cog class, Red `Config` schema, policy cache, and Relay lifecycle (`cog_load`, `cog_unload`, `start_relay`, `stop_relay`, `restart_relay`).
-- `hermes/commands/` — Owner Relay & DM configuration (`relay_cmds.py`), admin guild & user DM commands (`guild_cmds.py`), and the `/hermes` `app_commands.Group` (`slash_cmds.py`).
+- `hermes/commands/` — Owner Relay & DM configuration (`relay_cmds.py`), owner MCP policy commands (`mcp_cmds.py`), admin guild & user DM commands (`guild_cmds.py`), and the `/hermes` `app_commands.Group` (`slash_cmds.py`).
 
 ## 3. Relay Wire Contract & Server
 
@@ -34,19 +37,23 @@ The `hermes` cog embeds a native Hermes Agent Relay connector (`gateway/relay/` 
 
 ### Endpoints
 
-- `GET /health` — Unauthenticated JSON status (`connected`, `gateway_id`, `queued_events`, `media_items`, `contract_version`).
+- `GET /health` — Unauthenticated JSON status (`ok`, `listening`, `connected`, `platform`, `bot_id`, `gateway_id`, `buffered_count`, `buffered_only`, `manifest_commands`, `advertised_ops`, `mcp_enabled`).
 - `GET /relay` — Authenticated WebSocket upgrade receiving `outbound` and `ping` frames and sending `hello`, `inbound`, `prompt_response`, `outbound_ack`, `outbound_error`, `pong`, and `shutting_down` newline-delimited JSON frames.
 - `POST /relay/media` — Authenticated HTTP upload storing bytes in `MediaStore` and returning local `url` (`/relay/media/{id}`), `media_id`, and byte size.
 - `GET /relay/media/{id}` — Authenticated HTTP download for stored media items.
 - `POST /relay/policy` — Authenticated HTTP endpoint where Hermes posts gateway-side policy declarations (`requireAddress`, `freeResponseScopes`, etc.).
+- `POST /mcp` — Authenticated Streamable HTTP JSON-RPC 2.0 endpoint (`200` JSON response for requests, `202` empty body for notifications, `404` when MCP is disabled).
+- `GET / HEAD /mcp` — Returns `405` with `Allow: POST, DELETE` when enabled (`404` when disabled) so MCP Streamable HTTP preflight checks pass without opening a separate GET SSE stream.
+- `DELETE /mcp` — Authenticated session teardown acknowledgment (`200`).
 
 ### Authentication & `4401` Close Semantics
 
-Bearer tokens follow `base64url(payload_json:exp_unix:hmac_sha256_hex)` where `payload_json` binds `gateway_id`.
+Relay bearer tokens follow `base64url(payload_json:exp_unix:hmac_sha256_hex)` where `payload_json` binds `gateway_id`.
 
 - Base64url padding is computed from `len(token_b64)`, never the full `Authorization` header length.
 - On WebSocket upgrade auth failure, `RelayServer` calls `await ws.prepare(request)` before `await ws.close(code=4401, message=...)`.
 - Close message is `b"expired"` when the HMAC signature is valid and `exp < now`, and `b"unauthorized"` otherwise.
+- `/mcp` accepts `Authorization: Bearer <token>` matching either the configured static secret (`mcp_secret` or `relay_secret`) or a valid HMAC-signed bearer token.
 
 ### Framing & Concurrency Invariants
 
@@ -70,7 +77,34 @@ The `hello` frame advertises `platform: "discord"` and supported `outbound` oper
 - Interactive clarify and command-approval buttons use custom ID `hp1:<prompt_id>:<option_id>`.
 - Outbound `edit` requests longer than 2000 characters fail with error `"Message exceeds Discord 2000-character limit"`. Ordinary Discord errors never include the substring `"egress declined:"`, which Hermes classifies as a connector authorization refusal.
 
-## 4. Discord Behavior
+## 4. Embedded MCP Server & Cog Control
+
+`MCPServerHandler` serves Streamable HTTP JSON-RPC 2.0 on `POST /mcp`, negotiating protocol versions `2025-11-25`, `2025-06-18` (default), `2025-03-26`, and `2024-11-05`.
+
+### Exposed Tools (10)
+
+- **Discord inspection (read-only):** `redbot_list_guilds`, `redbot_get_guild_info` (channels, categories, active threads, voice channels + connected members, roles, filtered members), `redbot_get_channel_history`.
+- **Cog & command discovery (read-only):** `redbot_list_cogs`, `redbot_list_commands`, `redbot_get_command_help`.
+- **General cog execution:** `redbot_run_command` resolves any loaded cog's command (including subcommands and aliases) and invokes it in Redbot's live runtime through `CapturedContext`.
+- **Guarded Discord writes:** `redbot_send_message`, `redbot_manage_role` (`add`/`remove`/`create`/`delete`), `redbot_manage_channel` (`create_text`/`create_voice`/`edit`/`delete`/`pin`/`unpin`).
+
+### `CapturedContext` Execution Model
+
+- Subclasses `redbot.core.commands.Context` so Redbot checks (`embed_requested`, `embed_colour`, `maybe_send_embed`, `permission_state`, voice state on `ctx.author.voice`) behave identically to real invocations while preserving real `guild`, `channel`, and `author` objects.
+- Defaults to silent capture (`deliver_to_channel=False`): returns sent text, serialized embeds, attachment filenames, captured `SimpleMenu` pages, and reactions directly to Hermes without posting into Discord channels, and stops interactive `discord.ui.View` menus so waiting commands do not hang.
+- Setting `deliver_to_channel=True` (per call or via `[p]hermes mcp deliver on`) sends via `self.channel.send(...)` in addition to capturing output.
+- Cancels runaway tasks cleanly after `timeout` seconds (`1`-`60`, default `15`) via `asyncio.wait` + `task.cancel()`, returning partial captured output with `timed_out: true`.
+
+### MCP Security Policy (Fail-Closed)
+
+- **`command_mode` defaults to `"allowlist"`** with empty `allowed_cogs` and `allowed_commands`. Modes: `"disabled"`, `"allowlist"`, `"all_safe"`.
+- **`allow_discord_writes` defaults to `False`.** `redbot_send_message`, `redbot_manage_role`, and `redbot_manage_channel` reject calls until enabled by the bot owner.
+- **`HARD_BLOCKED_COMMANDS` are always rejected**, even under `all_safe` mode or explicit allowlists (matched by exact name or prefix):
+  `eval`, `debug`, `py`, `repl`, `mock`, `mockmsg`, `su`, `sudo`, `shutdown`, `restart`, `set token`, `set api`, `set owner`, `set addowner`, `set removeowner`, `hermes relay secret`, `hermes relay env`, `hermes mcp`.
+- **Actor authorization:** Defaults to Redbot owners only; additional user IDs require `[p]hermes mcp allowactor`.
+- **Secret scrubbing:** `RedbotMCPBridge` scrubs `relay_secret`, `mcp_secret`, and `bot.http.token` from all tool outputs before serialization.
+
+## 5. Discord Behavior
 
 ### Eager Auto-Threading
 
@@ -101,7 +135,7 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 
 `new`, `reset`, `model`, `reasoning`, `personality`, `status`, `stop`, `steer`, `queue`, `retry`, `undo`, `compress`, `title`, `resume`, `usage`, `btw`, `bg`, `branch`, `thread`, `sethome`, `approve`, `deny`, `help`, `cmd`.
 
-## 5. Configuration Schema (`Config` ID `8941276531`)
+## 6. Configuration Schema (`Config` ID `8941276531`)
 
 ### Global
 
@@ -113,6 +147,16 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `dm_policy`: `"allowlist"` (`allowlist` | `optin` | `all` | `disabled`)
 - `dm_allowed_users`: `[]`
 - `dm_allowed_roles`: `[]`
+- `mcp_enabled`: `True`
+- `mcp_command_mode`: `"allowlist"` (`disabled` | `allowlist` | `all_safe`)
+- `mcp_allowed_cogs`: `[]`
+- `mcp_denied_cogs`: `[]`
+- `mcp_allowed_commands`: `[]`
+- `mcp_denied_commands`: `[]`
+- `mcp_allow_discord_writes`: `False`
+- `mcp_default_deliver_to_channel`: `False`
+- `mcp_allowed_actors`: `[]`
+- `mcp_command_timeout`: `15.0`
 
 ### Guild
 
@@ -143,9 +187,9 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 
 - `dm_enabled`: `False`
 
-## 6. Commands
+## 7. Commands
 
-### Owner (`[p]hermes relay` & `[p]hermes dm`)
+### Owner (`[p]hermes relay`, `[p]hermes dm`, `[p]hermes mcp`)
 
 - `[p]hermes relay host <ip>`
 - `[p]hermes relay port <port>`
@@ -158,6 +202,16 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `[p]hermes dm allowuser | denyuser <user>`
 - `[p]hermes dm allowrole | denyrole <role>`
 - `[p]hermes dm view`
+- `[p]hermes mcp view`
+- `[p]hermes mcp toggle`
+- `[p]hermes mcp mode <disabled|allowlist|all_safe>`
+- `[p]hermes mcp allowcog <cog_name>` / `denycog <cog_name>` / `removecog <cog_name>`
+- `[p]hermes mcp allowcmd <command>` / `denycmd <command>` / `removecmd <command>`
+- `[p]hermes mcp discordwrites <on|off>`
+- `[p]hermes mcp deliver <on|off>`
+- `[p]hermes mcp allowactor | denyactor <user>`
+- `[p]hermes mcp timeout <seconds>` (`1`-`60`)
+- `[p]hermes mcp config`
 
 ### Guild Admin (`[p]hermes`)
 
@@ -185,8 +239,8 @@ The cog registers a single `/hermes` `app_commands.Group` with 24 subcommands (`
 - `[p]hermesdm toggle`
 - `[p]hermesdm view`
 
-## 7. Security & Privacy
+## 8. Security & Privacy
 
-- Secrets (`relay_secret`, bearer tokens, `.env` snippets) are never logged or echoed into public guild channels. Running `[p]hermes relay secret <value>` in a guild deletes the invoking message when permissions allow and sends instructions by DM.
+- Secrets (`relay_secret`, bearer tokens, `.env` snippets) are never logged or echoed into public guild channels. Running `[p]hermes relay secret <value>` in a guild deletes the invoking message when permissions allow and sends instructions by DM. `[p]hermes mcp config` references `${GATEWAY_RELAY_SECRET}` rather than printing the secret.
 - Allowed mentions on outgoing Discord messages default to restricting `@everyone` and role pings (`allow_mention_everyone=False`, `allow_mention_roles=False`).
 - Messages and media stay in memory and are relayed only to the authenticated gateway.

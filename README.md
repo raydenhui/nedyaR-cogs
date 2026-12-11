@@ -10,7 +10,8 @@ Native [Hermes Agent](https://hermes-agent.nousresearch.com/) Discord integratio
 
 - **One bot, full Discord integration** — uses your Red bot as Hermes's native Discord adapter across guild channels, threads, and DMs
 - **Flexible routing & auto-threading** — configure mention-only or free-response channels, ignored or no-thread channels, and history backfill
-- **Fail-closed access control** — guild chat requires explicit user/role allowlisting (or `allow all true`) and DMs enforce owner DM policy; bot owners are always allowed
+- **General Redbot cog control via MCP** — hosts a Streamable HTTP `/mcp` server inside Redbot so Hermes can inspect Discord servers, channels, voice state, and history, discover commands from any loaded cog (`Audio`, `Mod`, `Admin`, `FCFinance`, etc.), and run allowlisted commands directly
+- **Fail-closed access control** — guild chat requires explicit user/role allowlisting (or `allow all true`), DMs enforce owner DM policy, and MCP execution defaults to `allowlist` + read-only Discord writes unless enabled by the owner
 - **Interactive Discord UX** — typing indicators, status/progress reactions, fence-safe 2000-character splitting, interactive clarify/approval buttons, media uploads, typed `/cmd` commands, and `/hermes` slash commands
 
 See [hermes/SPEC.md](hermes/SPEC.md) for the full specification.
@@ -65,6 +66,27 @@ See [hermes/SPEC.md](hermes/SPEC.md) for the full specification.
    [p]slash sync
    ```
 
+4. **Optional MCP Cog Control & Discord management** — connect Hermes's MCP client to Redbot's embedded `/mcp` endpoint:
+
+   ```yaml
+   # ~/.hermes/config.yaml (run [p]hermes mcp config to print)
+   mcp_servers:
+     redbot:
+       url: "http://127.0.0.1:42356/mcp"
+       headers:
+         Authorization: "Bearer ${GATEWAY_RELAY_SECRET}"
+       timeout: 120
+   ```
+
+   MCP defaults to fail-closed (`command_mode: allowlist`, empty allowlists, `discordwrites: off`). As bot owner, grant access selectively:
+
+   ```
+   [p]hermes mcp allowcog Audio          # control music only
+   [p]hermes mcp mode all_safe           # or allow all non-blocked cogs
+   [p]hermes mcp discordwrites on        # optional: allow direct send/role/channel tools
+   [p]hermes mcp view
+   ```
+
 #### Commands
 
 | Command | Level | Description |
@@ -80,6 +102,13 @@ See [hermes/SPEC.md](hermes/SPEC.md) for the full specification.
 | `[p]hermes dm allowuser \| denyuser <user>` | Owner | Add/remove user from global DM allowlist |
 | `[p]hermes dm allowrole \| denyrole <role>` | Owner | Add/remove role from global DM allowlist |
 | `[p]hermes dm view` | Owner | View global DM access settings |
+| `[p]hermes mcp view \| toggle \| config` | Owner | View MCP policy, toggle `/mcp`, or print YAML config |
+| `[p]hermes mcp mode <disabled\|allowlist\|all_safe>` | Owner | Set MCP cog command execution mode |
+| `[p]hermes mcp allowcog \| denycog \| removecog <cog>` | Owner | Allow, deny, or clear a cog for MCP execution |
+| `[p]hermes mcp allowcmd \| denycmd \| removecmd <cmd>` | Owner | Allow, deny, or clear a command for MCP execution |
+| `[p]hermes mcp discordwrites \| deliver <on\|off>` | Owner | Toggle direct Discord writes or default channel delivery |
+| `[p]hermes mcp allowactor \| denyactor <user>` | Owner | Manage non-owner users allowed as MCP command actors |
+| `[p]hermes mcp timeout <seconds>` | Owner | Set MCP command timeout (`1`-`60` seconds) |
 | `[p]hermes toggle` | Admin | Enable/disable Hermes in this guild |
 | `[p]hermes channel add \| remove \| list` | Admin | Manage enabled text channels |
 | `[p]hermes freeresponse add \| remove \| list` | Admin | Channels where Hermes replies without `@mention` |
