@@ -14,6 +14,9 @@ from .abc import CompositeMetaClass
 from .commands import HermesCommands
 from .discord_bridge import DiscordBridge
 from .listener import HermesListener
+from .mcp_bridge import RedbotMCPBridge
+from .mcp_policy import MCPPolicy
+from .mcp_protocol import MCPServerHandler
 from .media_store import MediaStore
 from .policy import DMPolicy, GuildPolicy, is_user_authorized_dm, is_user_authorized_guild
 from .relay_server import RelayServer
@@ -29,6 +32,16 @@ DEFAULT_GLOBAL: dict[str, object] = {
     "dm_policy": "allowlist",
     "dm_allowed_users": [],
     "dm_allowed_roles": [],
+    "mcp_enabled": True,
+    "mcp_command_mode": "allowlist",
+    "mcp_allowed_cogs": [],
+    "mcp_denied_cogs": [],
+    "mcp_allowed_commands": [],
+    "mcp_denied_commands": [],
+    "mcp_allow_discord_writes": False,
+    "mcp_default_deliver_to_channel": False,
+    "mcp_allowed_actors": [],
+    "mcp_command_timeout": 15.0,
 }
 
 DEFAULT_GUILD: dict[str, object] = {
@@ -78,6 +91,7 @@ class Hermes(
         self.config.register_user(**DEFAULT_USER)
 
         self._guild_policies: dict[int, GuildPolicy] = {}
+        self._mcp_policy = MCPPolicy()
         self._seen_message_ids: OrderedDict[int, None] = OrderedDict()
         self.media_store = MediaStore()
         self.bridge = DiscordBridge(
@@ -89,11 +103,19 @@ class Hermes(
             media_store=self.media_store,
             on_outbound=self.bridge.execute_outbound,
         )
+        self.mcp_bridge = RedbotMCPBridge(
+            bot=bot,
+            get_mcp_policy=self.get_mcp_policy,
+            get_secrets=lambda: (self.relay_server.secret, self.relay_server.mcp_secret),
+        )
+        self.mcp_handler = MCPServerHandler(self.mcp_bridge.execute_tool)
+        self.relay_server.set_mcp_handler(self.mcp_handler.handle_payload)
 
     async def cog_load(self) -> None:
         all_guilds = await self.config.all_guilds()
         for gid, data in all_guilds.items():
             self._guild_policies[int(gid)] = GuildPolicy.from_mapping(data)
+        await self.refresh_mcp_policy()
 
         bot_id = str(self.bot.user.id) if getattr(self.bot, "user", None) else ""
         if bot_id:
@@ -136,6 +158,7 @@ class Hermes(
             secret=str(secret),
             bot_id=bot_id,
         )
+        await self.refresh_mcp_policy()
         await self.relay_server.start()
 
     async def stop_relay(self) -> None:
@@ -162,6 +185,18 @@ class Hermes(
         """Load global DMPolicy from Red Config."""
         data = await self.config.all()
         return DMPolicy.from_mapping(data)
+
+    def get_mcp_policy(self) -> MCPPolicy:
+        """Return cached global MCPPolicy."""
+        return self._mcp_policy
+
+    async def refresh_mcp_policy(self) -> MCPPolicy:
+        """Reload global MCPPolicy from Red Config and sync RelayServer."""
+        data = await self.config.all()
+        policy = MCPPolicy.from_mapping(data)
+        self._mcp_policy = policy
+        self.relay_server.update_mcp(enabled=policy.enabled)
+        return policy
 
     def get_mutual_role_ids(self, user: discord.abc.User) -> Iterable[int]:
         """Collect role IDs held by ``user`` across mutual guilds for DM allowlist checks."""

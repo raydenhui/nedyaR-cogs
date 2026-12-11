@@ -62,6 +62,11 @@ class GuildCommands:
     async def hermes_dm(self, ctx: commands.Context) -> None:
         """Manage global DM access controls for Hermes (bot owner only)."""
 
+    @hermes.group(name="mcp")
+    @commands.is_owner()
+    async def hermes_mcp(self, ctx: commands.Context) -> None:
+        """Manage the embedded Redbot MCP server and cog-control policy (bot owner only)."""
+
     @hermes.command(name="toggle")
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)

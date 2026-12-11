@@ -8,6 +8,9 @@ from discord.ext.commands.cog import CogMeta
 from redbot.core.bot import Red
 
 from .discord_bridge import DiscordBridge
+from .mcp_bridge import RedbotMCPBridge
+from .mcp_policy import MCPPolicy
+from .mcp_protocol import MCPServerHandler
 from .media_store import MediaStore
 from .policy import DMPolicy, GuildPolicy
 from .relay_server import RelayServer
@@ -25,6 +28,8 @@ class MixinMeta(ABC):
         self.config: object
         self.media_store: MediaStore
         self.bridge: DiscordBridge
+        self.mcp_bridge: RedbotMCPBridge
+        self.mcp_handler: MCPServerHandler
         self.relay_server: RelayServer
 
     @abstractmethod
@@ -60,4 +65,14 @@ class MixinMeta(ABC):
     @abstractmethod
     async def is_interaction_authorized(self, interaction) -> tuple[bool, str]:
         """Validate guild/DM user and channel permissions for an interaction."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_mcp_policy(self) -> MCPPolicy:
+        """Return cached global MCPPolicy."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def refresh_mcp_policy(self) -> MCPPolicy:
+        """Reload global MCPPolicy from Red Config and sync RelayServer."""
         raise NotImplementedError

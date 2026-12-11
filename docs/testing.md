@@ -4,7 +4,7 @@
 
 ## Tier 1: Unit Tests (Offline)
 
-Every pure module (`auth`, `protocol`, `media_store`, `policy`, and `fcfinance` modules) is tested offline with `pytest` without a Discord connection or running Hermes gateway.
+Every pure module (`auth`, `protocol`, `media_store`, `policy`, `mcp_policy`, `mcp_protocol`, and `fcfinance` modules) is tested offline with `pytest` without a Discord connection or running Hermes gateway.
 
 - Put tests under `<cog>/tests/` named `test_<area>.py`.
 - Each test file checks one behavior per test with explicit value assertions.
@@ -27,21 +27,23 @@ Run tests for one cog or one filter:
 
 ## Tier 2: Protocol & Cross-Repo Integration Tests
 
-### Localhost Relay Server & Bridge Tests
+### Localhost Relay Server, MCP & Bridge Tests
 
-`hermes/tests/test_relay_server.py` starts a real `RelayServer` bound to `127.0.0.1:0` and tests real WebSocket + HTTP frames (`hello` -> `descriptor`, `4401` expired/unauthorized close codes, concurrent `outbound`/`outbound_result`, `going_idle` buffering + replay ACK, `/relay/media` upload/download limits, `/relay/policy`, `/health`).
+`hermes/tests/test_relay_server.py` starts a real `RelayServer` bound to `127.0.0.1:0` and tests real WebSocket + HTTP frames (`hello` -> `descriptor`, `4401` expired/unauthorized close codes, concurrent `outbound`/`outbound_result`, `going_idle` buffering + replay ACK, `/relay/media` upload/download limits, `/relay/policy`, `/mcp` Streamable HTTP JSON-RPC + Bearer auth, and `/health`).
 
-`hermes/tests/test_discord_bridge.py` tests `DiscordBridge` against fake `discord.py` channels, threads, messages, and interactions for message splitting, lazy auto-threading, button prompts, no-clobber thread renames, and slash command forwarding.
+`hermes/tests/test_discord_bridge.py` tests `DiscordBridge` against fake `discord.py` channels, threads, messages, and interactions for message splitting, eager auto-threading, button prompts, no-clobber thread renames, and slash command forwarding.
+
+`hermes/tests/test_mcp_bridge.py` tests `RedbotMCPBridge` and `CapturedContext` for command alias/subcommand resolution, cog inspection, allowlist/hard-block enforcement, secret scrubbing, silent vs channel delivery, interactive view handling, timeouts, and fail-closed Discord writes.
 
 ### Cross-Repo Hermes Wire Compatibility (Optional)
 
-When a local `hermes-agent` checkout is available, pass `--hermes-repo <path>` to run `hermes/tests/test_hermes_integration.py` against Hermes's real `WebSocketRelayTransport`, `RelayAdapter`, and `RelayMediaClient`:
+When a local `hermes-agent` checkout is available, pass `--hermes-repo <path>` to run `hermes/tests/test_hermes_integration.py` (against `WebSocketRelayTransport`, `RelayAdapter`, and `RelayMediaClient`) and `hermes/tests/test_hermes_mcp_integration.py` (against Hermes's Streamable HTTP MCP transport, preflight probe, and `mcp.ClientSession`):
 
 ```sh
 ./scripts/test.sh --cog hermes --hermes-repo /path/to/hermes-agent
 ```
 
-`test_hermes_integration.py` skips cleanly when `HERMES_AGENT_PATH` is unset, so standard CI and contributors without a local `hermes-agent` checkout stay green.
+Both cross-repo test files skip cleanly when `HERMES_AGENT_PATH` is unset, so standard CI and contributors without a local `hermes-agent` checkout stay green.
 
 ## Tier 3: Live Discord Test Checklist
 
@@ -76,6 +78,9 @@ Then reload the cog in Discord (`[p]reload hermes`) and run through this checkli
    - Discord button components render; clicking a button sends the choice back and resolves the agent turn.
 6. Test attachment round-trip (send an image or ask the agent to send a generated image/file):
    - Attachment is transferred via `/relay/media` and rendered in Discord / read by the agent.
+7. Test embedded MCP cog control (if `mcp_servers.redbot` is configured):
+   - Verify `/health` shows `"mcp_enabled": true`.
+   - Ask Hermes to list cogs/guilds and run an allowlisted cog command (e.g., `Audio` or `FCFinance`).
 
 **If it fails**
 - No response: check `[p]hermes view`, `[p]hermes relay status`, and `curl http://127.0.0.1:<port>/health`.
