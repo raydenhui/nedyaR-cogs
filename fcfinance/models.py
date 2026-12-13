@@ -65,6 +65,10 @@ class OverviewSnapshot:
     audit_variance: str = ""
     audit_status: str = ""
     audit_notes: str = ""
+    savings_goal_name: str = ""
+    savings_goal_gil: int = 0
+    chest_balance_raw: int = 0
+    pending_submissions: int = 0
 
 
 @dataclass(frozen=True)
@@ -99,6 +103,34 @@ class SubmarineSlot:
     status: str
     est_gil_per_cycle: str
     notes: str
+    return_time_unix: int = 0
+
+
+@dataclass(frozen=True)
+class ChestResourceItem:
+    id: int
+    name: str
+    category: str
+    quantity: int
+    target_quantity: int
+    unit: str
+    chest_tab: str
+    notes: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class PendingSubmissionItem:
+    id: int
+    submitted_by: str
+    tx_date: str
+    kind: str
+    category: str
+    member_name: str
+    amount_gil: int
+    details: str
+    status: str
+    review_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -270,3 +302,56 @@ def ledger_entry_key(entry: LedgerEntry) -> str:
         entry.details,
     )
     return "|".join(p.strip() for p in parts)
+
+
+def format_return_countdown(return_unix: int, now_ts: Optional[float] = None) -> str:
+    """Format a submarine return Unix timestamp as Idle, Ready!, or Xd YYh / Xh YYm / Xm."""
+    if not return_unix or return_unix <= 0:
+        return "Idle"
+    now = datetime.now(timezone.utc).timestamp() if now_ts is None else now_ts
+    remaining = int(return_unix - now)
+    if remaining <= 0:
+        return "Ready!"
+    total_mins = max(1, (remaining + 59) // 60)
+    total_hours, mins = divmod(total_mins, 60)
+    days, hours = divmod(total_hours, 24)
+    if days >= 1:
+        return f"{days}d {hours:02d}h"
+    if total_hours >= 1:
+        return f"{total_hours}h {mins:02d}m"
+    return f"{total_mins}m"
+
+
+_DURATION_TOKEN_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([dhm])")
+
+
+def parse_duration_minutes(raw: str) -> int:
+    """Parse voyage duration like '18h', '24h30m', '1d12h', '90m', '24' (hours), or 'idle'/'0'."""
+    text = (raw or "").strip().lower()
+    if not text:
+        raise ValueError("Duration cannot be empty.")
+    if text in ("0", "0h", "0m", "idle", "none"):
+        return 0
+
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        hours = float(text)
+        mins = int(round(hours * 60))
+    else:
+        compact = re.sub(r"\s+", "", text)
+        pos = 0
+        total = 0.0
+        for match in _DURATION_TOKEN_RE.finditer(compact):
+            if match.start() != pos:
+                raise ValueError(f"Invalid duration {raw!r}. Use forms like 18h, 24h30m, 1d12h, or 90m.")
+            val = float(match.group(1))
+            unit = match.group(2)
+            mult = 1440.0 if unit == "d" else 60.0 if unit == "h" else 1.0
+            total += val * mult
+            pos = match.end()
+        if pos != len(compact) or pos == 0:
+            raise ValueError(f"Invalid duration {raw!r}. Use forms like 18h, 24h30m, 1d12h, or 90m.")
+        mins = int(round(total))
+
+    if mins < 0 or mins > 30 * 24 * 60:
+        raise ValueError("Duration must be between 0 minutes and 30 days.")
+    return mins

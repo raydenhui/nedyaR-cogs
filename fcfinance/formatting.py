@@ -6,10 +6,13 @@ from typing import Optional, Sequence
 from .models import (
     ActiveLoan,
     AuditResult,
+    ChestResourceItem,
     LedgerEntry,
     MemberSummary,
     OverviewSnapshot,
+    PendingSubmissionItem,
     SubmarineFleetSnapshot,
+    SubmarineSlot,
     TransactionInput,
     format_gil,
 )
@@ -85,6 +88,28 @@ def build_overview_embed(
             audit_lines.append(f"**Status:** {overview.audit_status}")
         fields.append(
             EmbedFieldSpec("Latest Chest Audit", " · ".join(audit_lines), False)
+        )
+
+    if overview.savings_goal_gil > 0:
+        pct = max(0.0, min(100.0, (overview.chest_balance_raw / overview.savings_goal_gil) * 100.0))
+        filled = int(round(pct / 10.0))
+        bar = "█" * filled + "░" * (10 - filled)
+        title = overview.savings_goal_name or "FC Savings Goal"
+        fields.append(
+            EmbedFieldSpec(
+                f"Goal: {title}",
+                f"`{bar}` **{pct:.1f}%** · {overview.chest_balance} / {format_gil(overview.savings_goal_gil)} Gil",
+                False,
+            )
+        )
+
+    if overview.pending_submissions > 0:
+        fields.append(
+            EmbedFieldSpec(
+                "Pending Submissions",
+                f"**{overview.pending_submissions}** member entry proposal(s) waiting for review (`/fc pending`)",
+                False,
+            )
         )
 
     return EmbedSpec(
@@ -342,5 +367,148 @@ def build_log_confirmation_embed(
         color=_tx_color(label, tx.details),
         fields=tuple(fields),
         footer="Treasury KPIs and web UI updated immediately",
+        url=dashboard_url,
+    )
+
+
+def build_resources_embed(
+    items: Sequence[ChestResourceItem],
+    *,
+    fc_name: str = "Free Company",
+    dashboard_url: Optional[str] = None,
+) -> EmbedSpec:
+    if not items:
+        return EmbedSpec(
+            title=f"{fc_name} — Chest Resource Watchlist",
+            description="No resources tracked yet. Use `/fc resources` or add items in the Web UI Workshop tab.",
+            color=COLOR_SLATE,
+            url=dashboard_url,
+        )
+
+    lines = []
+    for item in items[:20]:
+        tab = f" ({item.chest_tab})" if item.chest_tab else ""
+        if item.target_quantity > 0:
+            low_flag = " ⚠️Low" if item.quantity < item.target_quantity else " ✓"
+            qty_txt = f"{item.quantity}/{item.target_quantity} {item.unit}{low_flag}"
+        else:
+            qty_txt = f"{item.quantity} {item.unit}"
+        note = f" — {item.notes}" if item.notes else ""
+        lines.append(f"• **{item.name}** [{item.category}{tab}]: **{qty_txt}**{note}")
+
+    return EmbedSpec(
+        title=f"{fc_name} — Chest Resource Watchlist",
+        description="\n".join(lines)[:4000],
+        color=COLOR_TEAL,
+        footer="Synced with CompanyLedger-Server",
+        url=dashboard_url,
+    )
+
+
+def build_submissions_embed(
+    items: Sequence[PendingSubmissionItem],
+    *,
+    fc_name: str = "Free Company",
+    dashboard_url: Optional[str] = None,
+) -> EmbedSpec:
+    if not items:
+        return EmbedSpec(
+            title=f"{fc_name} — Pending Submissions",
+            description="✓ No pending member submissions awaiting officer review.",
+            color=COLOR_GREEN,
+            url=dashboard_url,
+        )
+
+    lines = []
+    for sub in items[:15]:
+        who = sub.member_name or sub.submitted_by
+        cat = f" · {sub.category}" if sub.category else ""
+        note = f" — *{sub.details}*" if sub.details else ""
+        lines.append(
+            f"**#{sub.id}** `{sub.tx_date}` **{sub.kind.title()}** · {format_gil(sub.amount_gil)} Gil · {who}{cat}{note}"
+        )
+
+    return EmbedSpec(
+        title=f"{fc_name} — Pending Submissions ({len(items)})",
+        description="\n".join(lines)[:4000],
+        color=COLOR_AMBER,
+        footer="Use buttons below (if shown) or Web UI Treasury tab to review.",
+        url=dashboard_url,
+    )
+
+
+def build_stock_update_embed(
+    stock_resp: dict,
+    *,
+    dashboard_url: Optional[str] = None,
+) -> EmbedSpec:
+    st = stock_resp.get("stock") if isinstance(stock_resp.get("stock"), dict) else stock_resp
+    mrm = int(st.get("total_mrm") or 0)
+    repairs = int(st.get("full_repairs_left") or (mrm // 24))
+    cer = int(st.get("total_ceruleum") or 0)
+    credits = int(st.get("fc_credits") or 0)
+    status = str(st.get("restock_status") or "Stock OK")
+    color = COLOR_AMBER if "Low" in status else COLOR_GREEN
+    fields: list[EmbedFieldSpec] = [
+        EmbedFieldSpec("Magitek Repair Materials", f"{mrm} ({repairs} repairs)", True),
+        EmbedFieldSpec("Ceruleum Tanks", str(cer), True),
+        EmbedFieldSpec("FC Credits", format_gil(credits), True),
+        EmbedFieldSpec("Status", status, True),
+    ]
+    tx = stock_resp.get("transaction") if isinstance(stock_resp, dict) else None
+    if isinstance(tx, dict) and tx.get("amount_gil"):
+        fields.append(EmbedFieldSpec("Logged Expense", f"{format_gil(int(tx['amount_gil']))} Gil", True))
+    return EmbedSpec(
+        title="Workshop Consumables Updated",
+        description="Saved on CompanyLedger-Server.",
+        color=color,
+        fields=tuple(fields),
+        footer="Low-stock thresholds follow server FC Settings.",
+        url=dashboard_url,
+    )
+
+
+def build_submarine_return_alert_embed(
+    slot: SubmarineSlot,
+    *,
+    fc_name: str = "Free Company",
+    dashboard_url: Optional[str] = None,
+) -> EmbedSpec:
+    return EmbedSpec(
+        title=f"{fc_name} — Submarine Returned!",
+        description=f"**{slot.slot}: {slot.name}** has returned from route **{slot.route}** and is ready for debrief.",
+        color=COLOR_TEAL,
+        fields=(
+            EmbedFieldSpec("Build", slot.build or "-", True),
+            EmbedFieldSpec("Rank", slot.rank or "-", True),
+            EmbedFieldSpec("Status", "Ready!", True),
+        ),
+        footer="Log return in Web UI or with /fc sub-return",
+        url=dashboard_url,
+    )
+
+
+def build_pending_submission_alert_embed(
+    sub: PendingSubmissionItem,
+    *,
+    fc_name: str = "Free Company",
+    dashboard_url: Optional[str] = None,
+) -> EmbedSpec:
+    fields: list[EmbedFieldSpec] = [
+        EmbedFieldSpec("Submission ID", f"#{sub.id}", True),
+        EmbedFieldSpec("Type", sub.kind.title(), True),
+        EmbedFieldSpec("Amount", f"{format_gil(sub.amount_gil)} Gil", True),
+        EmbedFieldSpec("Proposed By", sub.submitted_by, True),
+        EmbedFieldSpec("Character", sub.member_name or "-", True),
+        EmbedFieldSpec("Category", sub.category or "-", True),
+    ]
+    if sub.details:
+        fields.append(EmbedFieldSpec("Details", sub.details[:1024], False))
+    return EmbedSpec(
+        title=f"{fc_name} — New Member Submission",
+        description="A member proposed a treasury entry awaiting officer review.",
+        color=COLOR_AMBER,
+        fields=tuple(fields),
+        footer="Approve or reject directly from the buttons below or Web UI.",
         url=dashboard_url,
     )

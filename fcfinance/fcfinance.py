@@ -12,9 +12,14 @@ from redbot.core.bot import Red
 
 from .abc import CompositeMetaClass
 from .commands import FCFinanceCommands
+from .commands.slash_cmds import SubmissionReviewView
 from .embeds import to_discord_embed
-from .formatting import build_new_transaction_embed
-from .poller import diff_new_entries
+from .formatting import (
+    build_new_transaction_embed,
+    build_pending_submission_alert_embed,
+    build_submarine_return_alert_embed,
+)
+from .poller import diff_new_entries, diff_new_submissions, diff_returning_submarines
 from .server_api import CompanyLedgerServerClient
 
 log = logging.getLogger("red.nedyar.fcfinance")
@@ -27,6 +32,8 @@ DEFAULT_GUILD = {
     "log_role_id": None,
     "poller_initialized": False,
     "seen_keys": [],
+    "seen_sub_alerts": [],
+    "seen_submission_ids": [],
 }
 
 
@@ -82,19 +89,23 @@ class FCFinance(
         if cached:
             await cached[2].close()
 
-    async def can_log_finance(self, ctx: commands.Context) -> bool:
-        if await self.bot.is_owner(ctx.author):
-            return True
-        if ctx.guild is None:
+    async def can_log_member(self, guild: Optional[discord.Guild], user) -> bool:
+        if user is None:
             return False
-        member = ctx.author
-        if isinstance(member, discord.Member):
-            if member.guild_permissions.administrator or member.guild_permissions.manage_guild:
+        if await self.bot.is_owner(user):
+            return True
+        if guild is None:
+            return False
+        if isinstance(user, discord.Member):
+            if user.guild_permissions.administrator or user.guild_permissions.manage_guild:
                 return True
-            log_role_id = await self.config.guild(ctx.guild).log_role_id()
-            if log_role_id and any(r.id == log_role_id for r in member.roles):
+            log_role_id = await self.config.guild(guild).log_role_id()
+            if log_role_id and any(r.id == log_role_id for r in user.roles):
                 return True
         return False
+
+    async def can_log_finance(self, ctx: commands.Context) -> bool:
+        return await self.can_log_member(ctx.guild, ctx.author)
 
     async def seed_poller_baseline(self, guild: discord.Guild) -> Optional[int]:
         client, _ = await self.get_guild_server_client(guild)
@@ -107,8 +118,20 @@ class FCFinance(
             return None
 
         _, seen_keys = diff_new_entries(entries, [], initialized=False)
+        now_unix = int(time.time())
+        seen_subs: list[str] = []
+        seen_subms: list[int] = []
+        with contextlib.suppress(Exception):
+            fleet = await client.fetch_submarines()
+            _, seen_subs = diff_returning_submarines(fleet.slots, now_unix, [], initialized=False)
+        with contextlib.suppress(Exception):
+            subms = await client.fetch_submissions("pending")
+            _, seen_subms = diff_new_submissions(subms, [], initialized=False)
+
         guild_conf = self.config.guild(guild)
         await guild_conf.seen_keys.set(seen_keys)
+        await guild_conf.seen_sub_alerts.set(seen_subs)
+        await guild_conf.seen_submission_ids.set(seen_subms)
         await guild_conf.poller_initialized.set(True)
         self._last_poll_at[guild.id] = time.monotonic()
         return len(seen_keys)
@@ -165,12 +188,32 @@ class FCFinance(
 
         guild_conf = self.config.guild(guild)
         seen_keys = await guild_conf.seen_keys()
+        seen_sub_alerts = await guild_conf.seen_sub_alerts()
+        seen_subm_ids = await guild_conf.seen_submission_ids()
         initialized = await guild_conf.poller_initialized()
+        now_unix = int(time.time())
 
         new_entries, updated_keys = diff_new_entries(
             entries, seen_keys, initialized=initialized
         )
         await guild_conf.seen_keys.set(updated_keys)
+
+        returning_subs = []
+        new_subms = []
+        with contextlib.suppress(Exception):
+            fleet = await client.fetch_submarines()
+            returning_subs, updated_sub_keys = diff_returning_submarines(
+                fleet.slots, now_unix, seen_sub_alerts, initialized=initialized
+            )
+            await guild_conf.seen_sub_alerts.set(updated_sub_keys)
+
+        with contextlib.suppress(Exception):
+            subms = await client.fetch_submissions("pending")
+            new_subms, updated_subm_ids = diff_new_submissions(
+                subms, seen_subm_ids, initialized=initialized
+            )
+            await guild_conf.seen_submission_ids.set(updated_subm_ids)
+
         if not initialized:
             await guild_conf.poller_initialized.set(True)
             return
@@ -186,3 +229,16 @@ class FCFinance(
                     exc,
                 )
                 break
+
+        for slot in returning_subs:
+            spec = build_submarine_return_alert_embed(slot, dashboard_url=server_url)
+            with contextlib.suppress(discord.Forbidden, discord.HTTPException):
+                await channel.send(embed=to_discord_embed(spec))
+
+        for subm in new_subms:
+            spec = build_pending_submission_alert_embed(subm, dashboard_url=server_url)
+            with contextlib.suppress(discord.Forbidden, discord.HTTPException):
+                await channel.send(
+                    embed=to_discord_embed(spec),
+                    view=SubmissionReviewView(self, [subm]),
+                )

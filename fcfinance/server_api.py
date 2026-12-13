@@ -12,14 +12,17 @@ import aiohttp
 from .models import (
     ActiveLoan,
     AuditResult,
+    ChestResourceItem,
     ConsumablesStock,
     LedgerEntry,
     MemberSummary,
     OverviewSnapshot,
+    PendingSubmissionItem,
     SubmarineFleetSnapshot,
     SubmarineSlot,
     TransactionInput,
     format_gil,
+    format_return_countdown,
     normalize_date_iso,
 )
 
@@ -45,21 +48,7 @@ def validate_server_url(raw_url: str) -> str:
     return cleaned
 
 
-def _format_return_unix(return_unix: int, now_ts: Optional[float] = None) -> str:
-    if not return_unix or return_unix <= 0:
-        return "Idle"
-    now = time.time() if now_ts is None else now_ts
-    remaining = int(return_unix - now)
-    if remaining <= 0:
-        return "Ready!"
-    days = remaining // 86400
-    hours = (remaining % 86400) // 3600
-    mins = max(1, (remaining % 3600 + 59) // 60)
-    if days >= 1:
-        return f"{days}d {hours:02d}h"
-    if hours >= 1:
-        return f"{hours}h {mins:02d}m"
-    return f"{mins}m"
+_format_return_unix = format_return_countdown
 
 
 class CompanyLedgerServerClient:
@@ -153,10 +142,11 @@ class CompanyLedgerServerClient:
         audit_notes = str(audit.get("notes") or "") if audit else ""
 
         recon_ok = bool(data.get("reconciliation_ok", True))
+        chest_raw = int(data.get("chest_balance_gil") or 0)
         snap = OverviewSnapshot(
             metadata=metadata,
             total_assets=format_gil(int(data.get("total_assets_gil") or 0)),
-            chest_balance=format_gil(int(data.get("chest_balance_gil") or 0)),
+            chest_balance=format_gil(chest_raw),
             member_deposits=format_gil(int(data.get("member_deposits_gil") or 0)),
             outstanding_loans=format_gil(int(data.get("outstanding_loans_gil") or 0)),
             operating_income=format_gil(int(data.get("operating_income_gil") or 0)),
@@ -175,6 +165,10 @@ class CompanyLedgerServerClient:
             audit_variance=audit_variance,
             audit_status=audit_status,
             audit_notes=audit_notes,
+            savings_goal_name=str(data.get("savings_goal_name") or ""),
+            savings_goal_gil=int(data.get("savings_goal_gil") or 0),
+            chest_balance_raw=chest_raw,
+            pending_submissions=int(data.get("pending_submissions_count") or 0),
         )
         return snap, fc_name
 
@@ -236,6 +230,7 @@ class CompanyLedgerServerClient:
                 continue
             slot_num = int(sub.get("slot_index") or 0)
             est = int(sub.get("est_gil_per_cycle") or 0)
+            ret_unix = int(sub.get("return_time_unix") or 0)
             fleet_est += est
             slots.append(
                 SubmarineSlot(
@@ -244,9 +239,10 @@ class CompanyLedgerServerClient:
                     rank=str(int(sub.get("rank") or 0)),
                     build=str(sub.get("build_code") or "-"),
                     route=str(sub.get("route_code") or "-"),
-                    status=_format_return_unix(int(sub.get("return_time_unix") or 0), now_ts),
+                    status=format_return_countdown(ret_unix, now_ts),
                     est_gil_per_cycle=format_gil(est),
                     notes=str(sub.get("notes") or ""),
+                    return_time_unix=ret_unix,
                 )
             )
 
@@ -352,4 +348,171 @@ class CompanyLedgerServerClient:
                 "details": tx.details.strip(),
                 "source": "discord",
             },
+        )
+
+    async def upsert_submarine_slot(
+        self,
+        slot: int,
+        *,
+        name: str,
+        rank: int = 1,
+        build_code: str = "-",
+        route_code: str = "-",
+        duration_minutes: int = 0,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        return await self._request(
+            "PUT",
+            f"/api/v1/submarines/{int(slot)}",
+            json={
+                "name": name.strip(),
+                "rank": max(0, int(rank)),
+                "build_code": build_code.strip() or "-",
+                "route_code": route_code.strip() or "-",
+                "duration_minutes": max(0, int(duration_minutes)),
+                "notes": notes.strip(),
+            },
+        )
+
+    async def record_manual_voyage(
+        self,
+        slot: int,
+        *,
+        route_code: str = "",
+        salvage_gil: int = 0,
+        loot_summary: str = "",
+        log_income: bool = True,
+        next_duration_minutes: int = 0,
+    ) -> dict[str, Any]:
+        return await self._request(
+            "POST",
+            f"/api/v1/submarines/{int(slot)}/voyage",
+            json={
+                "route_code": route_code.strip(),
+                "salvaged_accessories_gil": max(0, int(salvage_gil)),
+                "total_vendor_gil": max(0, int(salvage_gil)),
+                "loot_summary": loot_summary.strip(),
+                "log_income": bool(log_income),
+                "next_duration_minutes": max(0, int(next_duration_minutes)),
+            },
+        )
+
+    async def update_stock(
+        self,
+        *,
+        chest_mrm: Optional[int] = None,
+        bag_mrm: Optional[int] = None,
+        chest_ceruleum: Optional[int] = None,
+        bag_ceruleum: Optional[int] = None,
+        fc_credits: Optional[int] = None,
+        delta_mrm: int = 0,
+        delta_ceruleum: int = 0,
+        expense_gil: int = 0,
+        captured_by: str = "",
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "delta_mrm": int(delta_mrm),
+            "delta_ceruleum": int(delta_ceruleum),
+            "expense_gil": max(0, int(expense_gil)),
+            "captured_by": captured_by.strip(),
+        }
+        if chest_mrm is not None:
+            payload["chest_mrm"] = max(0, int(chest_mrm))
+        if bag_mrm is not None:
+            payload["bag_mrm"] = max(0, int(bag_mrm))
+        if chest_ceruleum is not None:
+            payload["chest_ceruleum"] = max(0, int(chest_ceruleum))
+        if bag_ceruleum is not None:
+            payload["bag_ceruleum"] = max(0, int(bag_ceruleum))
+        if fc_credits is not None:
+            payload["fc_credits"] = max(0, int(fc_credits))
+        return await self._request("POST", "/api/v1/stock", json=payload)
+
+    @staticmethod
+    def _to_resource(item: dict[str, Any]) -> ChestResourceItem:
+        return ChestResourceItem(
+            id=int(item.get("id") or 0),
+            name=str(item.get("name") or ""),
+            category=str(item.get("category") or "General"),
+            quantity=int(item.get("quantity") or 0),
+            target_quantity=int(item.get("target_quantity") or 0),
+            unit=str(item.get("unit") or "pcs"),
+            chest_tab=str(item.get("chest_tab") or ""),
+            notes=str(item.get("notes") or ""),
+            updated_at=str(item.get("updated_at") or ""),
+        )
+
+    async def fetch_resources(self) -> list[ChestResourceItem]:
+        data = await self._request("GET", "/api/v1/resources")
+        return [
+            self._to_resource(it)
+            for it in (data.get("items") or [])
+            if isinstance(it, dict)
+        ]
+
+    async def upsert_resource(
+        self,
+        *,
+        name: str,
+        category: str = "General",
+        quantity: int = 0,
+        target_quantity: int = 0,
+        unit: str = "pcs",
+        chest_tab: str = "",
+        notes: str = "",
+    ) -> ChestResourceItem:
+        data = await self._request(
+            "POST",
+            "/api/v1/resources",
+            json={
+                "name": name.strip(),
+                "category": category.strip() or "General",
+                "quantity": max(0, int(quantity)),
+                "target_quantity": max(0, int(target_quantity)),
+                "unit": unit.strip() or "pcs",
+                "chest_tab": chest_tab.strip(),
+                "notes": notes.strip(),
+            },
+        )
+        return self._to_resource(data)
+
+    async def adjust_resource(self, resource_id: int, delta_quantity: int) -> ChestResourceItem:
+        data = await self._request(
+            "PUT",
+            f"/api/v1/resources/{int(resource_id)}",
+            json={"delta_quantity": int(delta_quantity)},
+        )
+        return self._to_resource(data)
+
+    async def fetch_submissions(self, status: str = "pending") -> list[PendingSubmissionItem]:
+        q = f"?status={status.strip()}" if status.strip() else ""
+        data = await self._request("GET", f"/api/v1/submissions{q}")
+        out: list[PendingSubmissionItem] = []
+        for it in data.get("items") or []:
+            if not isinstance(it, dict):
+                continue
+            out.append(
+                PendingSubmissionItem(
+                    id=int(it.get("id") or 0),
+                    submitted_by=str(it.get("submitted_by_name") or "-"),
+                    tx_date=str(it.get("tx_date") or ""),
+                    kind=str(it.get("kind") or ""),
+                    category=str(it.get("category") or ""),
+                    member_name=str(it.get("member_name") or ""),
+                    amount_gil=int(it.get("amount_gil") or 0),
+                    details=str(it.get("details") or ""),
+                    status=str(it.get("status") or "pending"),
+                    review_note=str(it.get("review_note") or ""),
+                )
+            )
+        return out
+
+    async def approve_submission(self, submission_id: int) -> dict[str, Any]:
+        return await self._request("POST", f"/api/v1/submissions/{int(submission_id)}/approve", json={})
+
+    async def reject_submission(self, submission_id: int, review_note: str = "") -> dict[str, Any]:
+        return await self._request(
+            "POST",
+            f"/api/v1/submissions/{int(submission_id)}/reject",
+            json={"review_note": review_note.strip()},
         )

@@ -16,7 +16,10 @@ from ..formatting import (
     build_members_embed,
     build_overview_embed,
     build_recent_embed,
+    build_resources_embed,
+    build_stock_update_embed,
     build_submarines_embed,
+    build_submissions_embed,
 )
 from ..models import (
     TransactionInput,
@@ -25,6 +28,7 @@ from ..models import (
     parse_gil,
     parse_loan_tail,
 )
+from .slash_cmds import SubmissionReviewView
 from ..server_api import CompanyLedgerServerClient, ServerApiError, ServerNotConfiguredError
 
 log = logging.getLogger("red.nedyar.fcfinance")
@@ -122,6 +126,93 @@ class FinanceCommands(MixinMeta):
                 return
 
         await ctx.send(embed=to_discord_embed(spec))
+
+    @fcfinance.command(name="stock", aliases=["consumables"])
+    @commands.guild_only()
+    async def fc_stock(
+        self,
+        ctx: commands.Context,
+        mrm_delta: int = 0,
+        ceruleum_delta: int = 0,
+        expense_gil: str = "0",
+    ):
+        """Show or adjust workshop consumables (`[p]fcf stock` or `[p]fcf stock +100 -20 250k`)."""
+        ctx_server = await self._require_server(ctx)
+        if ctx_server is None:
+            return
+        client, server_url = ctx_server
+
+        if mrm_delta == 0 and ceruleum_delta == 0:
+            await self.fc_subs(ctx)
+            return
+
+        if not await self.can_log_finance(ctx):
+            await ctx.send("You do not have permission to update workshop stock.")
+            return
+
+        try:
+            exp = parse_gil(expense_gil)
+            if exp < 0:
+                raise ValueError("Expense amount cannot be negative.")
+        except ValueError as exc:
+            await ctx.send(str(exc))
+            return
+
+        async with ctx.typing():
+            try:
+                resp = await client.update_stock(
+                    delta_mrm=mrm_delta,
+                    delta_ceruleum=ceruleum_delta,
+                    expense_gil=exp,
+                    captured_by=ctx.author.display_name,
+                )
+                spec = build_stock_update_embed(resp, dashboard_url=server_url)
+            except Exception as exc:
+                await self._send_api_error(ctx, exc)
+                return
+
+        await ctx.send(embed=to_discord_embed(spec))
+
+    @fcfinance.command(name="resources", aliases=["watchlist"])
+    @commands.guild_only()
+    async def fc_resources(self, ctx: commands.Context):
+        """Show tracked FC Chest resource watchlist items."""
+        ctx_server = await self._require_server(ctx)
+        if ctx_server is None:
+            return
+        client, server_url = ctx_server
+
+        async with ctx.typing():
+            try:
+                items = await client.fetch_resources()
+                spec = build_resources_embed(items, dashboard_url=server_url)
+            except Exception as exc:
+                await self._send_api_error(ctx, exc)
+                return
+
+        await ctx.send(embed=to_discord_embed(spec))
+
+    @fcfinance.command(name="pending", aliases=["submissions"])
+    @commands.guild_only()
+    async def fc_pending(self, ctx: commands.Context):
+        """List pending member submissions with 1-click approval buttons."""
+        ctx_server = await self._require_server(ctx)
+        if ctx_server is None:
+            return
+        client, server_url = ctx_server
+
+        async with ctx.typing():
+            try:
+                items = await client.fetch_submissions(status="pending")
+                spec = build_submissions_embed(items, dashboard_url=server_url)
+            except Exception as exc:
+                await self._send_api_error(ctx, exc)
+                return
+
+        if items and await self.can_log_finance(ctx):
+            await ctx.send(embed=to_discord_embed(spec), view=SubmissionReviewView(self, items))
+        else:
+            await ctx.send(embed=to_discord_embed(spec))
 
     @fcfinance.command(name="recent", aliases=["ledger"])
     @commands.guild_only()
