@@ -6,9 +6,25 @@ from fcfinance.formatting import (
     build_audit_embed,
     build_new_transaction_embed,
     build_overview_embed,
+    build_pending_submission_alert_embed,
+    build_resources_embed,
+    build_stock_update_embed,
+    build_submarine_return_alert_embed,
+    build_submissions_embed,
 )
-from fcfinance.models import AuditResult, LedgerEntry, OverviewSnapshot
-from fcfinance.poller import diff_new_entries
+from fcfinance.models import (
+    AuditResult,
+    ChestResourceItem,
+    LedgerEntry,
+    OverviewSnapshot,
+    PendingSubmissionItem,
+    SubmarineSlot,
+)
+from fcfinance.poller import (
+    diff_new_entries,
+    diff_new_submissions,
+    diff_returning_submarines,
+)
 
 
 def _entry(date: str, submitted: str, tx_type: str = "Income", amount: str = "450,000") -> LedgerEntry:
@@ -92,3 +108,88 @@ def test_transaction_and_overview_embeds():
     assert ov.color == COLOR_BLUE
     assert ov.title == "Seventh Dawn — Free Company Treasury"
     assert ov.url == "https://ledger.example.com"
+
+
+def test_overview_savings_goal_and_new_embeds():
+    ov = build_overview_embed(
+        OverviewSnapshot(
+            metadata="Records: 10",
+            total_assets="25,000,000",
+            chest_balance="25,000,000",
+            member_deposits="25,000,000",
+            outstanding_loans="0",
+            operating_income="0",
+            operating_expense="0",
+            net_operating="0",
+            housing_sub_net="0",
+            reconciliation_summary="Reconciled",
+            savings_goal_name="Large Mansion",
+            savings_goal_gil=50_000_000,
+            chest_balance_raw=25_000_000,
+            pending_submissions=2,
+        )
+    )
+    assert any("Goal: Large Mansion" == f.name and "50.0%" in f.value for f in ov.fields)
+    assert any("Pending Submissions" == f.name and "2" in f.value for f in ov.fields)
+
+    res_embed = build_resources_embed(
+        [ChestResourceItem(1, "Thavnairian Onion", "Gardening", 5, 20, "pcs", "Tab 1", "", "2026-12-13")]
+    )
+    assert "Thavnairian Onion" in res_embed.description and "Low" in res_embed.description
+
+    subm = PendingSubmissionItem(7, "Krile", "2026-12-13", "deposit", "", "Krile", 500_000, "Dues", "pending")
+    subms_embed = build_submissions_embed([subm])
+    assert "#7" in subms_embed.description
+    alert_embed = build_pending_submission_alert_embed(subm)
+    assert any("#7" in f.value for f in alert_embed.fields)
+
+    stk_embed = build_stock_update_embed(
+        {"stock": {"total_mrm": 120, "full_repairs_left": 5, "total_ceruleum": 300, "fc_credits": 50000, "restock_status": "Low Stock"}}
+    )
+    assert stk_embed.color == COLOR_AMBER
+
+    slot = SubmarineSlot("Sub 1", "Syldra", "110", "S+S+U+C", "OJ", "Ready!", "450,000", "", return_time_unix=100)
+    ret_embed = build_submarine_return_alert_embed(slot)
+    assert "Syldra" in ret_embed.description
+
+
+def test_poller_diff_returning_submarines_and_submissions():
+    now = 1_700_000_000
+    s1 = SubmarineSlot("Sub 1", "Syldra", "100", "S+S+U+C", "OJ", "Ready!", "0", "", return_time_unix=now - 10)
+    s2 = SubmarineSlot("Sub 2", "Altair", "100", "S+S+U+C", "OJ", "2h 00m", "0", "", return_time_unix=now + 7200)
+
+    emitted_cold, seen_subs = diff_returning_submarines([s1, s2], now, [], initialized=False)
+    assert emitted_cold == []
+    assert seen_subs == ["Sub 1:" + str(now - 10)]
+
+    emitted_again, _ = diff_returning_submarines([s1, s2], now, seen_subs, initialized=True)
+    assert emitted_again == []
+
+    emitted_ready, seen_subs2 = diff_returning_submarines([s1, s2], now + 8000, seen_subs, initialized=True)
+    assert emitted_ready == [s2]
+    assert len(seen_subs2) == 2
+
+    p1 = PendingSubmissionItem(1, "Alpha", "2026-12-13", "deposit", "", "Alpha", 1000, "", "pending")
+    p2 = PendingSubmissionItem(2, "Beta", "2026-12-13", "deposit", "", "Beta", 2000, "", "pending")
+    cold_subm, seen_ids = diff_new_submissions([p1], [], initialized=False)
+    assert cold_subm == [] and seen_ids == [1]
+
+    new_subm, seen_ids2 = diff_new_submissions([p1, p2], seen_ids, initialized=True)
+    assert new_subm == [p2] and seen_ids2 == [1, 2]
+
+
+def test_pure_fcfinance_modules_have_no_discord_or_redbot_imports():
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    for name in ("models.py", "server_api.py", "formatting.py", "poller.py"):
+        tree = ast.parse((root / name).read_text(encoding="utf-8"), filename=name)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".", 1)[0]
+                    assert top not in ("discord", "redbot"), f"{name} imports {alias.name}"
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                top = node.module.split(".", 1)[0]
+                assert top not in ("discord", "redbot"), f"{name} imports {node.module}"

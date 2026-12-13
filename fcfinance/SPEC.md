@@ -35,19 +35,20 @@ Multi-word FFXIV names (for example `"Tataru Taru"`) must be quoted when passed 
 | `[p]fcfinance config clearserver` | Admin | Clear saved server URL and API key |
 | `[p]fcfinance config channel [#ch]` | Admin | Set or clear Ledger notification channel |
 | `[p]fcfinance config poll [min\|off]` | Admin | Configure polling interval (1–60 minutes) or disable |
-| `[p]fcfinance config logrole [@role]` | Admin | Grant `audit` and `log` access to a role (omit for admin-only) |
+| `[p]fcfinance config logrole [@role]` | Admin | Grant logger permissions to a role (omit for admin-only) |
 | `[p]fcfinance config view` | Admin | Display current server settings |
-| `[p]fcfinance status` (or `overview`) | Everyone | Treasury KPIs and latest Chest audit summary |
-| `[p]fcfinance members` | Everyone | Member deposit shares and active compound-interest loans |
-| `[p]fcfinance subs` | Everyone | Submersible ROI, 4-sub roster, MRM & Ceruleum stock |
-| `[p]fcfinance recent [count]` | Everyone | Latest `1..25` Ledger transactions (default 10) |
+| `[p]fcfinance status` / `/fc overview` | Everyone | Treasury KPIs, FC savings goal bar, pending badge & latest Chest audit |
+| `[p]fcfinance members` / `/fc members` / `/fc loans` | Everyone | Member deposit shares and active compound-interest loans |
+| `[p]fcfinance subs` / `/fc subs` | Everyone | Submersible ROI, 4-sub roster, MRM & Ceruleum stock |
+| `[p]fcfinance recent [count]` / `/fc ledger` | Everyone | Latest `1..25` Ledger transactions (default 10) |
+| `[p]fcfinance stock [mrm_delta] [cer_delta] [expense]` / `/fc stock` | Everyone / Logger | View or adjust MRM, Ceruleum Tanks, and FC Credits |
+| `[p]fcfinance resources` / `/fc resources` | Everyone / Logger | View or update FC Chest resource watchlist items |
+| `[p]fcfinance pending` / `/fc pending` | Everyone / Logger | List pending submissions with Approve / Reject interactive buttons |
+| `/fc sub-dispatch <slot> <name> [duration] ...` | Logger / Admin | Configure or manually dispatch submarine slot `1..4` |
+| `/fc sub-return <slot> [salvage] [loot] [next_duration]` | Logger / Admin | Record returned voyage with optional income entry & re-dispatch |
 | `[p]fcfinance web` | Everyone | Direct link to the configured CompanyLedger-Server Web UI |
-| `[p]fcfinance audit <gil> [notes]` | Logger / Admin | Record an in-game Company Chest Gil audit and check variance |
-| `[p]fcfinance log deposit "<member>" <gil> [details]` | Logger / Admin | Post a Member Deposit |
-| `[p]fcfinance log income <category> <gil> [details]` | Logger / Admin | Post Company Income (`sub`, `mb`, `others`) |
-| `[p]fcfinance log expense <category> <gil> [details]` | Logger / Admin | Post Company Expense (`sub`, `housing`, `consumables`, `fund`, `others`) |
-| `[p]fcfinance log loan "<member>" <gil> [days] [details]` | Logger / Admin | Post a Member Loan with optional no-interest period |
-| `[p]fcfinance log repay "<member>" <gil> [details]` | Logger / Admin | Post a Loan Repayment |
+| `[p]fcfinance audit <gil> [notes]` / `/fc audit` | Logger / Admin | Record an in-game Company Chest Gil audit and check variance |
+| `[p]fcfinance log ...` / `/fc log` | Logger / Admin | Post Deposit, Income, Expense, Loan, or Repayment (`450k`, `1.5m`) |
 
 ## 4. Testing
 

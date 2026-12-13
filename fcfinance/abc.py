@@ -42,3 +42,7 @@ class MixinMeta(ABC):
     @abstractmethod
     async def can_log_finance(self, ctx) -> bool:
         raise NotImplementedError
+
+    @abstractmethod
+    async def can_log_member(self, guild: Optional[discord.Guild], user) -> bool:
+        raise NotImplementedError

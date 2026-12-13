@@ -3,9 +3,11 @@ import pytest
 from fcfinance.models import (
     LedgerEntry,
     format_gil,
+    format_return_countdown,
     ledger_entry_key,
     normalize_category,
     normalize_date_iso,
+    parse_duration_minutes,
     parse_gil,
     parse_loan_tail,
 )
@@ -80,3 +82,35 @@ def test_ledger_entry_key_is_stable_and_trimmed():
         ledger_entry_key(entry)
         == "2026-06-09 21:58|2026-06-09|Income|Submarine / Workshop|Tataru Taru|2,308,560|Sold extra parts"
     )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("0", 0),
+        ("idle", 0),
+        ("18h", 1080),
+        ("24", 1440),
+        ("1.5h", 90),
+        ("24h30m", 1470),
+        ("1d12h", 2160),
+        ("90m", 90),
+    ],
+)
+def test_parse_duration_minutes_valid(raw, expected):
+    assert parse_duration_minutes(raw) == expected
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "-5h", "31d", "18x"])
+def test_parse_duration_minutes_invalid(bad):
+    with pytest.raises(ValueError):
+        parse_duration_minutes(bad)
+
+
+def test_format_return_countdown_rollover():
+    now = 1_700_000_000
+    assert format_return_countdown(0, now) == "Idle"
+    assert format_return_countdown(now - 5, now) == "Ready!"
+    assert format_return_countdown(now + 3599, now) == "1h 00m"
+    assert format_return_countdown(now + 7190, now) == "2h 00m"
+    assert format_return_countdown(now + 90_000, now) == "1d 01h"

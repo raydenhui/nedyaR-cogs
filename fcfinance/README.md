@@ -1,11 +1,11 @@
 # FCFinance
 
-Manage and monitor an FFXIV Free Company treasury ledger directly from Discord, backed by self-hosted **[CompanyLedger-Server](https://github.com/raydenhui/CompanyLedger-Server)**.
+Manage and monitor an FFXIV Free Company treasury & workshop directly from Discord, backed by self-hosted **[CompanyLedger-Server](https://github.com/raydenhui/CompanyLedger-Server)**.
 
-- **Treasury & ROI queries** — check Chest Gil, Member Deposit shares, Active Compound-Interest Loans, and Submersible ROI/MRM stock with `[p]fcf status`, `members`, `subs`, and `recent`.
-- **In-game Chest Audits** — run `[p]fcf audit 12.5m` to record Chest Gil and immediately check ledger variance.
-- **Direct transaction logging** — post Deposits, Income, Expenses, Loans, and Repayments straight to `CompanyLedger-Server` (`[p]fcf log ...`).
-- **Automatic Ledger notifications** — optionally poll the Ledger and post color-coded embeds when new entries arrive.
+- **Native `/fc` Slash Commands & Prefix Commands** — run `/fc overview`, `ledger`, `log` (with category autocomplete), `audit`, `subs`, `sub-dispatch`, `sub-return`, `stock`, `resources`, `pending`, `loans`, and `members`, plus prefix commands `[p]fcf stock`, `resources`, and `pending`.
+- **Zero-Plugin Workshop Support** — dispatch 1–4 submarine slots, log voyage returns (with optional income posting and re-dispatch), and adjust MRM / Ceruleum stock straight from Discord.
+- **Interactive Submissions Queue** — inspect pending member reports and approve or reject them with 1-click interactive buttons (`/fc pending` and automated channel alerts).
+- **Automatic Notifications** — poll `CompanyLedger-Server` to announce new ledger entries, returning submarines, and newly proposed member submissions.
 
 See [SPEC.md](SPEC.md) for the full specification and setup instructions.
 

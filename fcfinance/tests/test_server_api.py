@@ -172,11 +172,99 @@ async def _start_mock_server():
             status=201,
         )
 
+    async def handle_sub_slot(req):
+        body = await req.json()
+        received_bodies.append(body)
+        return web.json_response({"slot_index": int(req.match_info["slot"]), **body})
+
+    async def handle_manual_voyage(req):
+        body = await req.json()
+        received_bodies.append(body)
+        return web.json_response({"voyage": {"id": 5, "slot_index": int(req.match_info["slot"])}}, status=201)
+
+    async def handle_stock(req):
+        body = await req.json()
+        received_bodies.append(body)
+        return web.json_response(
+            {
+                "stock": {
+                    "total_mrm": 520,
+                    "full_repairs_left": 21,
+                    "total_ceruleum": 300,
+                    "fc_credits": 90000,
+                    "restock_status": "Stock OK",
+                },
+                "transaction": {"amount_gil": body.get("expense_gil", 0)} if body.get("expense_gil") else None,
+            },
+            status=201,
+        )
+
+    async def handle_resources(req):
+        if req.method == "GET":
+            return web.json_response(
+                {
+                    "items": [
+                        {
+                            "id": 1,
+                            "name": "Thavnairian Onion",
+                            "category": "Gardening",
+                            "quantity": 12,
+                            "target_quantity": 20,
+                            "unit": "pcs",
+                            "chest_tab": "Tab 2",
+                            "notes": "",
+                            "updated_at": "2026-12-13T10:00:00Z",
+                        }
+                    ]
+                }
+            )
+        body = await req.json()
+        received_bodies.append(body)
+        return web.json_response({"id": 2, **body}, status=201)
+
+    async def handle_resource_one(req):
+        body = await req.json()
+        received_bodies.append(body)
+        return web.json_response({"id": int(req.match_info["id"]), "name": "Thavnairian Onion", "quantity": 13})
+
+    async def handle_submissions(_req):
+        return web.json_response(
+            {
+                "items": [
+                    {
+                        "id": 7,
+                        "submitted_by_name": "Krile",
+                        "tx_date": "2026-12-13",
+                        "kind": "deposit",
+                        "category": "Member Deposit",
+                        "member_name": "Krile Mayer",
+                        "amount_gil": 500_000,
+                        "details": "Monthly dues",
+                        "status": "pending",
+                    }
+                ]
+            }
+        )
+
+    async def handle_subm_action(req):
+        body = await req.json()
+        received_bodies.append(body)
+        return web.json_response({"ok": True, "id": int(req.match_info["id"])})
+
     app = web.Application()
     app.router.add_get("/api/v1/health", handle_health)
     app.router.add_get("/api/v1/overview", handle_overview)
     app.router.add_get("/api/v1/members", handle_members)
     app.router.add_get("/api/v1/submarines", handle_submarines)
+    app.router.add_put("/api/v1/submarines/{slot}", handle_sub_slot)
+    app.router.add_post("/api/v1/submarines/{slot}/voyage", handle_manual_voyage)
+    app.router.add_post("/api/v1/stock", handle_stock)
+    app.router.add_get("/api/v1/resources", handle_resources)
+    app.router.add_post("/api/v1/resources", handle_resources)
+    app.router.add_put("/api/v1/resources/{id}", handle_resource_one)
+    app.router.add_get("/api/v1/submissions", handle_submissions)
+    app.router.add_post("/api/v1/submissions/{id}/approve", handle_subm_action)
+    app.router.add_post("/api/v1/submissions/{id}/reject", handle_subm_action)
     app.router.add_get("/api/v1/transactions", handle_transactions)
     app.router.add_post("/api/v1/transactions", handle_transactions)
     app.router.add_post("/api/v1/audits", handle_audits)
@@ -282,3 +370,46 @@ async def test_server_client_error_does_not_leak_api_key():
     finally:
         await client.close()
         await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_server_client_workshop_watchlist_and_submissions():
+    runner, base_url, _, bodies = await _start_mock_server()
+    client = CompanyLedgerServerClient(base_url, "cl_bot_secret")
+    try:
+        slot = await client.upsert_submarine_slot(
+            1, name="Syldra", rank=110, build_code="S+S+U+C", route_code="OJ", duration_minutes=1440
+        )
+        assert slot["slot_index"] == 1 and bodies[-1]["duration_minutes"] == 1440
+
+        voy = await client.record_manual_voyage(
+            1, route_code="OJ", salvage_gil=450_000, loot_summary="Bangle", next_duration_minutes=1080
+        )
+        assert voy["voyage"]["slot_index"] == 1 and bodies[-1]["salvaged_accessories_gil"] == 450_000
+
+        stk = await client.update_stock(delta_mrm=100, expense_gil=150_000, captured_by="Tataru")
+        assert stk["stock"]["total_mrm"] == 520
+
+        res_list = await client.fetch_resources()
+        assert len(res_list) == 1 and res_list[0].name == "Thavnairian Onion"
+        created = await client.upsert_resource(name="FC Buff", quantity=10, target_quantity=15)
+        assert created.name == "FC Buff"
+        updated = await client.adjust_resource(1, 1)
+        assert updated.quantity == 13
+
+        subms = await client.fetch_submissions("pending")
+        assert len(subms) == 1 and subms[0].id == 7
+        await client.approve_submission(7)
+        await client.reject_submission(7, "Duplicate")
+        assert bodies[-1]["review_note"] == "Duplicate"
+    finally:
+        await client.close()
+        await runner.cleanup()
+
+
+def test_slash_group_subcommand_limit():
+    from fcfinance.commands.slash_cmds import SlashCommands
+
+    assert SlashCommands.fc_slash.name == "fc"
+    assert len(SlashCommands.fc_slash.commands) == 12
+    assert len(SlashCommands.fc_slash.commands) <= 25
