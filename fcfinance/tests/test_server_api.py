@@ -75,6 +75,7 @@ async def _start_mock_server():
                     {
                         "name": "Urianger Augurelt",
                         "total_deposit_gil": 5_000_000,
+                        "total_withdrawn_gil": 500_000,
                         "share_percent": 25.0,
                         "deposit_count": 1,
                         "last_deposit": "2026-12-01",
@@ -154,6 +155,10 @@ async def _start_mock_server():
             )
         body = await req.json()
         received_bodies.append(body)
+        if body.get("kind") == "withdrawal" and int(body.get("amount_gil") or 0) > 1_000_000:
+            return web.json_response(
+                {"error": "insufficient balance: use a loan to borrow more"}, status=400
+            )
         return web.json_response({"id": 99, **body}, status=201)
 
     async def handle_audits(req):
@@ -297,6 +302,7 @@ async def _start_mock_server():
                         "character_name": "Krile Baldesion",
                         "member": {
                             "total_deposit_gil": 5_000_000,
+                            "total_withdrawn_gil": 1_000_000,
                             "share_percent": 25.0,
                             "deposit_count": 3,
                             "arrears_gil": 0,
@@ -341,6 +347,10 @@ async def _start_mock_server():
     async def handle_discord_submission(req):
         body = await req.json()
         received_bodies.append(body)
+        if body.get("kind") == "withdrawal" and int(body.get("amount_gil") or 0) > 1_000_000:
+            return web.json_response(
+                {"error": "insufficient balance: use a loan to borrow more"}, status=400
+            )
         return web.json_response(
             {
                 "id": 15,
@@ -426,7 +436,7 @@ async def test_server_client_reads_and_formats_all_endpoints():
 
         total, members, loans = await client.fetch_members()
         assert total is not None and total.status == "Has Arrears"
-        assert len(members) == 1 and members[0].share == "25.0%"
+        assert len(members) == 1 and members[0].share == "25.0%" and members[0].withdrawn == "500,000"
         assert len(loans) == 1 and loans[0].total_owed == "1,100,000"
         mem_embed = build_members_embed(total, members, loans, fc_name=fc_name, dashboard_url=base_url)
         assert mem_embed.url == base_url
@@ -537,7 +547,7 @@ async def test_server_client_discord_binding_endpoints():
         assert conflict_exc.value.status_code == 409
 
         prof = await client.fetch_discord_profile("111222333444555666")
-        assert prof is not None and prof.total_deposit == "5,000,000" and prof.pending_submissions == 1
+        assert prof is not None and prof.total_deposit == "5,000,000" and prof.total_withdrawn == "1,000,000" and prof.pending_submissions == 1
         assert await client.fetch_discord_profile("999000111222333444") is None
 
         subm = await client.create_discord_submission(
@@ -546,6 +556,24 @@ async def test_server_client_discord_binding_endpoints():
         )
         assert subm.id == 15 and subm.member_name == "Krile Baldesion"
         assert bodies[-1]["discord_user_id"] == "111222333444555666"
+
+        wd_subm = await client.create_discord_submission(
+            "111222333444555666",
+            TransactionInput(kind="withdraw", amount=200_000, date_str="2026-12-16", details="Need gil"),
+        )
+        assert bodies[-1]["kind"] == "withdrawal" and wd_subm.kind == "withdrawal"
+
+        with pytest.raises(ServerApiError) as over_exc:
+            await client.create_discord_submission(
+                "111222333444555666",
+                TransactionInput(kind="withdraw", amount=5_000_000, date_str="2026-12-16"),
+            )
+        assert over_exc.value.status_code == 400
+
+        await client.append_transaction(
+            TransactionInput(kind="withdraw", amount=150_000, date_str="2026-12-16", member="Krile Baldesion")
+        )
+        assert bodies[-1]["kind"] == "withdrawal"
 
         unlinked = await client.unlink_discord("111222333444555666")
         assert unlinked["ok"] is True
@@ -579,6 +607,7 @@ def test_fcfinance_cog_instantiates_and_registers_commands():
     assert "fcfinance" in prefixed
     assert "fcfinance status" in prefixed
     assert "fcfinance pending" in prefixed
+    assert "fcfinance log withdraw" in prefixed
     assert "fcfinance web" in prefixed
     assert "fcfinance link" in prefixed
     assert "fcfinance unlink" in prefixed

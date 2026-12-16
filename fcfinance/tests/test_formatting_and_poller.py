@@ -6,6 +6,8 @@ from fcfinance.formatting import (
     build_audit_embed,
     build_discord_link_embed,
     build_discord_profile_embed,
+    build_log_confirmation_embed,
+    build_members_embed,
     build_new_transaction_embed,
     build_overview_embed,
     build_pending_submission_alert_embed,
@@ -24,7 +26,9 @@ from fcfinance.models import (
     OverviewSnapshot,
     PendingSubmissionItem,
     SubmarineSlot,
+    TransactionInput,
 )
+from fcfinance.models import MemberSummary
 from fcfinance.poller import (
     diff_new_entries,
     diff_new_submissions,
@@ -175,6 +179,7 @@ def test_discord_binding_and_submission_created_embeds():
         arrears="250,000",
         active_loans=(ActiveLoan("Krile Baldesion", "250,000", "2026-12-20", "0", "250,000"),),
         pending_submissions=1,
+        total_withdrawn="1,200,000",
         recent_transactions=(_entry("2026-12-13", "10:00", tx_type="Deposit", amount="500,000"),),
     )
     link_embed = build_discord_link_embed(profile, dashboard_url="https://ledger.example.com")
@@ -183,8 +188,21 @@ def test_discord_binding_and_submission_created_embeds():
 
     me_embed = build_discord_profile_embed(profile, dashboard_url="https://ledger.example.com")
     assert "Krile Baldesion" in me_embed.title
-    assert any("5,000,000 Gil" in f.value for f in me_embed.fields)
+    assert any(f.name == "Bank Balance" and "5,000,000 Gil" in f.value and "1,200,000 Gil" in f.value for f in me_embed.fields)
     assert any(f.name == "Active Loans" for f in me_embed.fields)
+
+    mem_embed = build_members_embed(
+        None,
+        [MemberSummary("Krile Baldesion", "5,000,000", "100.0%", "3", "2026-12-13", "0", "0", "0", "Clear", withdrawn="1,200,000")],
+        [],
+    )
+    assert any("Withdrawn: 1,200,000" in f.value for f in mem_embed.fields)
+
+    wd_embed = build_log_confirmation_embed(
+        TransactionInput(kind="withdrawal", amount=250_000, date_str="2026-12-16", member="Krile Baldesion")
+    )
+    assert wd_embed.title == "Logged Member Withdrawal"
+    assert wd_embed.color == COLOR_AMBER
 
     subm = PendingSubmissionItem(12, "Krile Baldesion", "2026-12-16", "deposit", "", "Krile Baldesion", 500_000, "Dues", "pending")
     created_embed = build_submission_created_embed(subm, dashboard_url="https://ledger.example.com")
