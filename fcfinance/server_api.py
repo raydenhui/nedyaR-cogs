@@ -194,6 +194,7 @@ class CompanyLedgerServerClient:
                 repaid=format_gil(int(item.get("repaid_gil") or 0)),
                 arrears=format_gil(int(item.get("arrears_gil") or 0)),
                 status=str(item.get("status") or "-"),
+                withdrawn=format_gil(int(item.get("total_withdrawn_gil") or 0)),
             )
 
         total_raw = data.get("total")
@@ -344,6 +345,8 @@ class CompanyLedgerServerClient:
         kind = tx.kind.lower()
         if kind == "repay":
             kind = "repayment"
+        elif kind == "withdraw":
+            kind = "withdrawal"
         payload: dict[str, Any] = {
             "kind": kind,
             "category": tx.category,
@@ -544,6 +547,7 @@ class CompanyLedgerServerClient:
             repaid=format_gil(int(member.get("repaid_gil") or 0)),
             arrears=format_gil(int(member.get("arrears_gil") or 0)),
             status=str(member.get("status") or "-"),
+            total_withdrawn=format_gil(int(member.get("total_withdrawn_gil") or 0)),
             active_loans=loans,
             pending_submissions=int(summary.get("pending_submissions") or 0),
             recent_transactions=recent,
@@ -616,6 +620,8 @@ class CompanyLedgerServerClient:
         kind = tx.kind.lower()
         if kind == "repay":
             kind = "repayment"
+        elif kind == "withdraw":
+            kind = "withdrawal"
         data = await self._request(
             "POST",
             "/api/v1/discord/submissions",

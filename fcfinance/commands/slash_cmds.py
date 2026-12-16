@@ -225,13 +225,14 @@ class SlashCommands:
         kind="Transaction type",
         amount="Amount in Gil (e.g. 450k, 1.5m)",
         category="Category for income/expense",
-        member="Character name for deposit/loan/repayment",
+        member="Character name for deposit/withdrawal/loan/repayment",
         details="Optional notes",
         no_interest_days="Grace days before overdue interest (loans only)",
     )
     @app_commands.choices(
         kind=[
             app_commands.Choice(name="Deposit", value="deposit"),
+            app_commands.Choice(name="Withdrawal", value="withdrawal"),
             app_commands.Choice(name="Income", value="income"),
             app_commands.Choice(name="Expense", value="expense"),
             app_commands.Choice(name="Loan", value="loan"),
@@ -269,13 +270,13 @@ class SlashCommands:
         await interaction.response.defer()
         try:
             target_member = member.strip()
-            if kind in ("deposit", "loan", "repay") and not target_member:
+            if kind in ("deposit", "withdrawal", "withdraw", "loan", "repay") and not target_member:
                 profile = await self.get_bound_profile(interaction.guild, interaction.user)
                 if profile and profile.bound and profile.character_name.strip():
                     target_member = profile.character_name.strip()
                 else:
                     raise ValueError(
-                        "Member name is required for deposit, loan, or repayment (or bind your character via `/fc link`)."
+                        "Member name is required for deposit, withdrawal, loan, or repayment (or bind your character via `/fc link`)."
                     )
             tx = TransactionInput(
                 kind=kind,
@@ -694,6 +695,7 @@ class SlashCommands:
     @app_commands.choices(
         kind=[
             app_commands.Choice(name="Deposit", value="deposit"),
+            app_commands.Choice(name="Withdrawal", value="withdrawal"),
             app_commands.Choice(name="Income", value="income"),
             app_commands.Choice(name="Expense", value="expense"),
             app_commands.Choice(name="Loan", value="loan"),

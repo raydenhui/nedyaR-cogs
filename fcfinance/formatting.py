@@ -49,7 +49,7 @@ def _tx_color(tx_type: str, details: str = "") -> int:
         return COLOR_GREEN
     if "expense" in t:
         return COLOR_RED
-    if "loan" in t:
+    if "withdraw" in t or "loan" in t:
         return COLOR_AMBER
     if "repay" in t:
         return COLOR_BLUE
@@ -139,6 +139,8 @@ def build_members_embed(
             line = (
                 f"**{m.name}** — {m.total_deposit} Gil ({m.share}, {m.deposit_count}x)"
             )
+            if m.withdrawn not in ("0", "", "-"):
+                line += f" · Withdrawn: {m.withdrawn}"
             if m.arrears not in ("0", "", "-"):
                 line += f" | Arrears: **{m.arrears}**"
             lines.append(line)
@@ -341,6 +343,8 @@ def build_log_confirmation_embed(
 ) -> EmbedSpec:
     kind_labels = {
         "deposit": "Member Deposit",
+        "withdraw": "Member Withdrawal",
+        "withdrawal": "Member Withdrawal",
         "income": "Company Income",
         "expense": "Company Expense",
         "loan": "Member Loan",
@@ -545,11 +549,14 @@ def build_discord_profile_embed(
     dashboard_url: Optional[str] = None,
 ) -> EmbedSpec:
     char_name = profile.character_name or profile.username or "Member"
+    bal_txt = f"{profile.total_deposit} Gil ({profile.share}, {profile.deposit_count}x)"
+    if profile.total_withdrawn not in ("0", "", "-"):
+        bal_txt += f"\nWithdrawn: {profile.total_withdrawn} Gil"
     fields: list[EmbedFieldSpec] = [
         EmbedFieldSpec("In-Game Character", profile.character_name or "(Not set)", True),
         EmbedFieldSpec("Account Role", f"{profile.role.title()} ({profile.username})", True),
         EmbedFieldSpec("Account Status", "Active ✓" if profile.is_active else "Disabled", True),
-        EmbedFieldSpec("Total Deposits", f"{profile.total_deposit} Gil ({profile.share}, {profile.deposit_count}x)", True),
+        EmbedFieldSpec("Bank Balance", bal_txt, True),
         EmbedFieldSpec("Outstanding Loans", f"{profile.arrears} Gil", True),
         EmbedFieldSpec("Pending Proposals", str(profile.pending_submissions), True),
     ]

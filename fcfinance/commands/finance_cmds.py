@@ -344,9 +344,9 @@ class FinanceCommands(MixinMeta):
         `[p]fcf submit expense mrm 150k Restocked tanks`
         """
         norm_kind = kind.strip().lower()
-        if norm_kind not in ("deposit", "income", "expense", "loan", "repay", "repayment"):
+        if norm_kind not in ("deposit", "withdraw", "withdrawal", "income", "expense", "loan", "repay", "repayment"):
             await ctx.send(
-                "Kind must be one of `deposit`, `income`, `expense`, `loan`, or `repay`."
+                "Kind must be one of `deposit`, `withdraw`, `income`, `expense`, `loan`, or `repay`."
             )
             return
         try:
@@ -485,6 +485,31 @@ class FinanceCommands(MixinMeta):
             parsed_amount = parse_gil(amount)
             tx = TransactionInput(
                 kind="deposit",
+                member=member,
+                amount=parsed_amount,
+                date_str=normalize_date_iso(),
+                details=details,
+            )
+        except ValueError as exc:
+            await ctx.send(str(exc))
+            return
+        await self._submit_transaction(ctx, tx)
+
+    @fc_log.command(name="withdraw", aliases=["withdrawal"])
+    @commands.guild_only()
+    async def fc_log_withdraw(
+        self,
+        ctx: commands.Context,
+        member: str,
+        amount: str,
+        *,
+        details: str = "",
+    ):
+        """Withdraw from a member's deposited FC bank balance. Quote multi-word names."""
+        try:
+            parsed_amount = parse_gil(amount)
+            tx = TransactionInput(
+                kind="withdrawal",
                 member=member,
                 amount=parsed_amount,
                 date_str=normalize_date_iso(),

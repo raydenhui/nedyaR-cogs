@@ -82,6 +82,7 @@ class MemberSummary:
     repaid: str
     arrears: str
     status: str
+    withdrawn: str = "0"
 
 
 @dataclass(frozen=True)
@@ -187,7 +188,7 @@ class AuditResult:
 
 @dataclass(frozen=True)
 class TransactionInput:
-    kind: str  # "deposit" | "income" | "expense" | "loan" | "repay"
+    kind: str  # "deposit" | "withdrawal" | "income" | "expense" | "loan" | "repay"
     amount: int
     date_str: str
     member: str = ""
@@ -214,6 +215,7 @@ class DiscordProfileBinding:
     repaid: str = "0"
     arrears: str = "0"
     status: str = "-"
+    total_withdrawn: str = "0"
     active_loans: tuple[ActiveLoan, ...] = ()
     pending_submissions: int = 0
     recent_transactions: tuple[LedgerEntry, ...] = ()

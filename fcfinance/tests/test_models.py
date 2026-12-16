@@ -67,6 +67,8 @@ def test_parse_submit_tail():
     assert parse_submit_tail("expense", "") == ("Others", 0, "")
     assert parse_submit_tail("loan", "21 Relic craft") == ("", 21, "Relic craft")
     assert parse_submit_tail("deposit", "Monthly dues") == ("", 0, "Monthly dues")
+    assert parse_submit_tail("withdraw", "Craft mats") == ("", 0, "Craft mats")
+    assert parse_submit_tail("withdrawal", "Return extra") == ("", 0, "Return extra")
 
 
 def test_normalize_date_iso_rejects_bad_format():
