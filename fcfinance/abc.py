@@ -19,11 +19,7 @@ class MixinMeta(ABC):
 
     def __init__(self, *_args):
         self.bot: Red
-        self.config
-
-    @property
-    def config(self):
-        raise NotImplementedError
+        self.config: object
 
     @abstractmethod
     async def get_guild_server_client(

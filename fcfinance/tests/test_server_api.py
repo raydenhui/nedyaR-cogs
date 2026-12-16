@@ -413,3 +413,23 @@ def test_slash_group_subcommand_limit():
     assert SlashCommands.fc_slash.name == "fc"
     assert len(SlashCommands.fc_slash.commands) == 12
     assert len(SlashCommands.fc_slash.commands) <= 25
+
+
+def test_fcfinance_cog_instantiates_and_registers_commands():
+    from unittest.mock import MagicMock, patch
+
+    from fcfinance.fcfinance import FCFinance
+
+    fake_conf = MagicMock()
+    with patch("fcfinance.fcfinance.Config.get_conf", return_value=fake_conf):
+        cog = FCFinance(MagicMock())
+
+    assert cog.config is fake_conf
+    prefixed = {cmd.qualified_name for cmd in cog.walk_commands()}
+    assert "fcfinance" in prefixed
+    assert "fcfinance status" in prefixed
+    assert "fcfinance pending" in prefixed
+
+    app_cmds = {cmd.name: cmd for cmd in cog.get_app_commands()}
+    assert "fc" in app_cmds
+    assert len(app_cmds["fc"].commands) == 12
