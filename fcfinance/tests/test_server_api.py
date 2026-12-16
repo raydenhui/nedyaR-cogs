@@ -251,6 +251,111 @@ async def _start_mock_server():
         received_bodies.append(body)
         return web.json_response({"ok": True, "id": int(req.match_info["id"])})
 
+    async def handle_discord_claim(req):
+        body = await req.json()
+        received_bodies.append(body)
+        code = str(body.get("code") or "").strip().upper()
+        if code == "CL-LINK-CONFLICT":
+            return web.json_response({"error": "discord account is already linked"}, status=409)
+        if code != "CL-LINK-ABCD-1234":
+            return web.json_response({"error": "invalid or already used discord link code"}, status=404)
+        return web.json_response(
+            {
+                "bound": True,
+                "subject": "user:5",
+                "user_id": 5,
+                "username": "krile",
+                "character_name": "Krile Baldesion",
+                "role": "officer",
+                "is_active": True,
+                "discord_user_id": body["discord_user_id"],
+                "discord_username": body.get("discord_username", ""),
+            }
+        )
+
+    async def handle_discord_unlink(req):
+        did = req.match_info["discord_user_id"]
+        if did != "111222333444555666":
+            return web.json_response({"error": "discord account is not linked"}, status=404)
+        return web.json_response({"ok": True})
+
+    async def handle_discord_profile(req):
+        did = req.match_info["discord_user_id"]
+        if did == "111222333444555666":
+            return web.json_response(
+                {
+                    "bound": True,
+                    "subject": "user:5",
+                    "user_id": 5,
+                    "username": "krile",
+                    "character_name": "Krile Baldesion",
+                    "role": "officer",
+                    "is_active": True,
+                    "discord_user_id": did,
+                    "discord_username": "krile_dc",
+                    "summary": {
+                        "character_name": "Krile Baldesion",
+                        "member": {
+                            "total_deposit_gil": 5_000_000,
+                            "share_percent": 25.0,
+                            "deposit_count": 3,
+                            "arrears_gil": 0,
+                            "status": "Clear",
+                        },
+                        "active_loans": [],
+                        "recent_transactions": [],
+                        "pending_submissions": 1,
+                    },
+                }
+            )
+        if did == "222333444555666777":
+            return web.json_response(
+                {
+                    "bound": True,
+                    "subject": "user:6",
+                    "user_id": 6,
+                    "username": "alphinaud",
+                    "character_name": "Alphinaud Leveilleur",
+                    "role": "member",
+                    "is_active": True,
+                    "discord_user_id": did,
+                    "discord_username": "alphi_dc",
+                }
+            )
+        if did == "333444555666777888":
+            return web.json_response(
+                {
+                    "bound": True,
+                    "subject": "user:7",
+                    "user_id": 7,
+                    "username": "inactive_off",
+                    "character_name": "Inactive Officer",
+                    "role": "officer",
+                    "is_active": False,
+                    "discord_user_id": did,
+                    "discord_username": "off_dc",
+                }
+            )
+        return web.json_response({"error": "discord account is not linked"}, status=404)
+
+    async def handle_discord_submission(req):
+        body = await req.json()
+        received_bodies.append(body)
+        return web.json_response(
+            {
+                "id": 15,
+                "submitted_by_name": "Krile Baldesion",
+                "tx_date": body["tx_date"],
+                "kind": body["kind"],
+                "category": body.get("category", ""),
+                "member_name": "Krile Baldesion",
+                "amount_gil": body["amount_gil"],
+                "details": body.get("details", ""),
+                "status": "pending",
+            },
+            status=201,
+        )
+
     app = web.Application()
     app.router.add_get("/api/v1/health", handle_health)
     app.router.add_get("/api/v1/overview", handle_overview)
@@ -265,6 +370,10 @@ async def _start_mock_server():
     app.router.add_get("/api/v1/submissions", handle_submissions)
     app.router.add_post("/api/v1/submissions/{id}/approve", handle_subm_action)
     app.router.add_post("/api/v1/submissions/{id}/reject", handle_subm_action)
+    app.router.add_post("/api/v1/discord/link/claim", handle_discord_claim)
+    app.router.add_delete("/api/v1/discord/links/{discord_user_id}", handle_discord_unlink)
+    app.router.add_get("/api/v1/discord/users/{discord_user_id}", handle_discord_profile)
+    app.router.add_post("/api/v1/discord/submissions", handle_discord_submission)
     app.router.add_get("/api/v1/transactions", handle_transactions)
     app.router.add_post("/api/v1/transactions", handle_transactions)
     app.router.add_post("/api/v1/audits", handle_audits)
@@ -399,9 +508,50 @@ async def test_server_client_workshop_watchlist_and_submissions():
 
         subms = await client.fetch_submissions("pending")
         assert len(subms) == 1 and subms[0].id == 7
-        await client.approve_submission(7)
-        await client.reject_submission(7, "Duplicate")
+        await client.approve_submission(7, reviewed_by="Estinien Varlineau")
+        assert bodies[-1]["reviewed_by"] == "Estinien Varlineau"
+        await client.reject_submission(7, "Duplicate", reviewed_by="Estinien Varlineau")
         assert bodies[-1]["review_note"] == "Duplicate"
+        assert bodies[-1]["reviewed_by"] == "Estinien Varlineau"
+
+        await client.append_transaction(
+            TransactionInput(kind="deposit", amount=100_000, date_str="2026-12-16", member="Krile Baldesion"),
+            created_by="Krile Baldesion",
+        )
+        assert bodies[-1]["created_by"] == "Krile Baldesion"
+    finally:
+        await client.close()
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_server_client_discord_binding_endpoints():
+    runner, base_url, _, bodies = await _start_mock_server()
+    client = CompanyLedgerServerClient(base_url, "cl_bot_secret")
+    try:
+        claimed = await client.claim_discord_link("CL-LINK-ABCD-1234", "111222333444555666", "krile_dc")
+        assert claimed.bound and claimed.character_name == "Krile Baldesion" and claimed.role == "officer"
+
+        with pytest.raises(ServerApiError) as conflict_exc:
+            await client.claim_discord_link("CL-LINK-CONFLICT", "111222333444555666", "krile_dc")
+        assert conflict_exc.value.status_code == 409
+
+        prof = await client.fetch_discord_profile("111222333444555666")
+        assert prof is not None and prof.total_deposit == "5,000,000" and prof.pending_submissions == 1
+        assert await client.fetch_discord_profile("999000111222333444") is None
+
+        subm = await client.create_discord_submission(
+            "111222333444555666",
+            TransactionInput(kind="deposit", amount=300_000, date_str="2026-12-16", details="Dues"),
+        )
+        assert subm.id == 15 and subm.member_name == "Krile Baldesion"
+        assert bodies[-1]["discord_user_id"] == "111222333444555666"
+
+        unlinked = await client.unlink_discord("111222333444555666")
+        assert unlinked["ok"] is True
+        with pytest.raises(ServerApiError) as not_found_exc:
+            await client.unlink_discord("999000111222333444")
+        assert not_found_exc.value.status_code == 404
     finally:
         await client.close()
         await runner.cleanup()
@@ -411,7 +561,7 @@ def test_slash_group_subcommand_limit():
     from fcfinance.commands.slash_cmds import SlashCommands
 
     assert SlashCommands.fc_slash.name == "fc"
-    assert len(SlashCommands.fc_slash.commands) == 12
+    assert len(SlashCommands.fc_slash.commands) == 16
     assert len(SlashCommands.fc_slash.commands) <= 25
 
 
@@ -429,7 +579,65 @@ def test_fcfinance_cog_instantiates_and_registers_commands():
     assert "fcfinance" in prefixed
     assert "fcfinance status" in prefixed
     assert "fcfinance pending" in prefixed
+    assert "fcfinance web" in prefixed
+    assert "fcfinance link" in prefixed
+    assert "fcfinance unlink" in prefixed
+    assert "fcfinance me" in prefixed
+    assert "fcfinance submit" in prefixed
 
     app_cmds = {cmd.name: cmd for cmd in cog.get_app_commands()}
     assert "fc" in app_cmds
-    assert len(app_cmds["fc"].commands) == 12
+    assert len(app_cmds["fc"].commands) == 16
+
+
+@pytest.mark.asyncio
+async def test_bound_officer_authorization_and_actor_resolution():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from fcfinance.fcfinance import FCFinance
+
+    runner, base_url, _, _ = await _start_mock_server()
+
+    class _GuildConf:
+        async def server_url(self):
+            return base_url
+
+        async def server_api_key(self):
+            return "cl_bot_secret"
+
+        async def log_role_id(self):
+            return None
+
+    fake_conf = MagicMock()
+    fake_conf.guild.side_effect = lambda _g: _GuildConf()
+    fake_bot = MagicMock()
+    fake_bot.is_owner = AsyncMock(return_value=False)
+
+    with patch("fcfinance.fcfinance.Config.get_conf", return_value=fake_conf):
+        cog = FCFinance(fake_bot)
+
+    guild = SimpleNamespace(id=12345)
+    officer_user = SimpleNamespace(id=111222333444555666, display_name="DiscordKrile", name="krile_dc")
+    member_user = SimpleNamespace(id=222333444555666777, display_name="DiscordAlphi", name="alphi_dc")
+    inactive_user = SimpleNamespace(id=333444555666777888, display_name="InactiveUser", name="off_dc")
+    unbound_user = SimpleNamespace(id=999000111222333444, display_name="UnboundUser", name="unbound")
+
+    try:
+        assert await cog.can_log_member(guild, officer_user) is True
+        assert await cog.resolve_actor_name(guild, officer_user) == "Krile Baldesion"
+
+        assert await cog.can_log_member(guild, member_user) is False
+        assert await cog.resolve_actor_name(guild, member_user) == "Alphinaud Leveilleur"
+
+        assert await cog.can_log_member(guild, inactive_user) is False
+
+        assert await cog.can_log_member(guild, unbound_user) is False
+        assert await cog.resolve_actor_name(guild, unbound_user) == "UnboundUser"
+
+        assert (guild.id, officer_user.id) in cog._profile_cache
+        cog.invalidate_bound_profile(guild.id, officer_user.id)
+        assert (guild.id, officer_user.id) not in cog._profile_cache
+    finally:
+        await cog.cog_unload()
+        await runner.cleanup()

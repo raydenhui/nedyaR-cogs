@@ -7,6 +7,7 @@ import discord
 from discord.ext.commands.cog import CogMeta
 from redbot.core.bot import Red
 
+from .models import DiscordProfileBinding
 from .server_api import CompanyLedgerServerClient
 
 
@@ -41,4 +42,24 @@ class MixinMeta(ABC):
 
     @abstractmethod
     async def can_log_member(self, guild: Optional[discord.Guild], user) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_bound_profile(
+        self,
+        guild: Optional[discord.Guild],
+        user,
+        *,
+        force_refresh: bool = False,
+    ) -> Optional[DiscordProfileBinding]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def invalidate_bound_profile(self, guild_id: int, user_id: int) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def resolve_actor_name(
+        self, guild: Optional[discord.Guild], user
+    ) -> str:
         raise NotImplementedError

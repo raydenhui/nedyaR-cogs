@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Optional
 
@@ -12,6 +13,8 @@ from ..abc import MixinMeta
 from ..embeds import to_discord_embed
 from ..formatting import (
     build_audit_embed,
+    build_discord_link_embed,
+    build_discord_profile_embed,
     build_log_confirmation_embed,
     build_members_embed,
     build_overview_embed,
@@ -19,6 +22,7 @@ from ..formatting import (
     build_resources_embed,
     build_stock_update_embed,
     build_submarines_embed,
+    build_submission_created_embed,
     build_submissions_embed,
 )
 from ..models import (
@@ -27,6 +31,7 @@ from ..models import (
     normalize_date_iso,
     parse_gil,
     parse_loan_tail,
+    parse_submit_tail,
 )
 from .slash_cmds import SubmissionReviewView
 from ..server_api import CompanyLedgerServerClient, ServerApiError, ServerNotConfiguredError
@@ -160,11 +165,12 @@ class FinanceCommands(MixinMeta):
 
         async with ctx.typing():
             try:
+                actor = await self.resolve_actor_name(ctx.guild, ctx.author)
                 resp = await client.update_stock(
                     delta_mrm=mrm_delta,
                     delta_ceruleum=ceruleum_delta,
                     expense_gil=exp,
-                    captured_by=ctx.author.display_name,
+                    captured_by=actor,
                 )
                 spec = build_stock_update_embed(resp, dashboard_url=server_url)
             except Exception as exc:
@@ -234,7 +240,7 @@ class FinanceCommands(MixinMeta):
 
         await ctx.send(embed=to_discord_embed(spec))
 
-    @fcfinance.command(name="web", aliases=["dashboard", "url", "link"])
+    @fcfinance.command(name="web", aliases=["dashboard", "url"])
     @commands.guild_only()
     async def fc_web(self, ctx: commands.Context):
         """Show the link to this server's CompanyLedger-Server Web UI."""
@@ -243,6 +249,144 @@ class FinanceCommands(MixinMeta):
             await ctx.send("No CompanyLedger-Server URL is configured for this server yet.")
             return
         await ctx.send(f"**CompanyLedger-Server Web UI:** {server_url}")
+
+    @fcfinance.command(name="link")
+    @commands.guild_only()
+    async def fc_link(self, ctx: commands.Context, code: str):
+        """Bind your Discord account to your CompanyLedger-Server profile using a one-time code."""
+        with contextlib.suppress(discord.Forbidden, discord.HTTPException):
+            await ctx.message.delete()
+        ctx_server = await self._require_server(ctx)
+        if ctx_server is None:
+            return
+        client, server_url = ctx_server
+
+        async with ctx.typing():
+            try:
+                profile = await client.claim_discord_link(
+                    code, str(ctx.author.id), ctx.author.name
+                )
+                self.invalidate_bound_profile(ctx.guild.id, ctx.author.id)
+                spec = build_discord_link_embed(profile, dashboard_url=server_url)
+            except Exception as exc:
+                await self._send_api_error(ctx, exc)
+                return
+
+        await ctx.send(embed=to_discord_embed(spec))
+
+    @fcfinance.command(name="unlink")
+    @commands.guild_only()
+    async def fc_unlink(self, ctx: commands.Context):
+        """Unbind your Discord account from CompanyLedger-Server."""
+        ctx_server = await self._require_server(ctx)
+        if ctx_server is None:
+            return
+        client, _ = ctx_server
+
+        async with ctx.typing():
+            try:
+                await client.unlink_discord(str(ctx.author.id))
+                self.invalidate_bound_profile(ctx.guild.id, ctx.author.id)
+            except ServerApiError as exc:
+                if exc.status_code == 404:
+                    await ctx.send(
+                        "Your Discord account is not currently linked to any CompanyLedger profile."
+                    )
+                    return
+                await self._send_api_error(ctx, exc)
+                return
+            except Exception as exc:
+                await self._send_api_error(ctx, exc)
+                return
+
+        await ctx.send("Unlinked your Discord account from `CompanyLedger-Server`.")
+
+    @fcfinance.command(name="me", aliases=["profile"])
+    @commands.guild_only()
+    async def fc_me(self, ctx: commands.Context):
+        """Show your linked CompanyLedger character, deposits, loans, and pending proposals."""
+        ctx_server = await self._require_server(ctx)
+        if ctx_server is None:
+            return
+        _, server_url = ctx_server
+
+        async with ctx.typing():
+            profile = await self.get_bound_profile(
+                ctx.guild, ctx.author, force_refresh=True
+            )
+
+        if not profile or not profile.bound:
+            await ctx.send(
+                "Your Discord account is not linked yet.\n"
+                f"1. Sign in to **CompanyLedger-Server** ({server_url})\n"
+                "2. Open **Account -> Generate Link Code**\n"
+                "3. Run `[p]fcf link <code>` or `/fc link <code>`"
+            )
+            return
+
+        spec = build_discord_profile_embed(profile, dashboard_url=server_url)
+        await ctx.send(embed=to_discord_embed(spec))
+
+    @fcfinance.command(name="submit", aliases=["propose"])
+    @commands.guild_only()
+    async def fc_submit(
+        self,
+        ctx: commands.Context,
+        kind: str,
+        amount: str,
+        *,
+        tail: str = "",
+    ):
+        """Submit a member proposal for officer approval using your bound profile.
+
+        Examples:
+        `[p]fcf submit deposit 500k Monthly dues`
+        `[p]fcf submit expense mrm 150k Restocked tanks`
+        """
+        norm_kind = kind.strip().lower()
+        if norm_kind not in ("deposit", "income", "expense", "loan", "repay", "repayment"):
+            await ctx.send(
+                "Kind must be one of `deposit`, `income`, `expense`, `loan`, or `repay`."
+            )
+            return
+        try:
+            parsed_amount = parse_gil(amount)
+            cat, no_interest_days, details = parse_submit_tail(norm_kind, tail)
+            tx = TransactionInput(
+                kind=norm_kind,
+                amount=parsed_amount,
+                date_str=normalize_date_iso(),
+                category=cat,
+                no_interest_days=no_interest_days,
+                details=details,
+            )
+        except ValueError as exc:
+            await ctx.send(str(exc))
+            return
+
+        ctx_server = await self._require_server(ctx)
+        if ctx_server is None:
+            return
+        client, server_url = ctx_server
+
+        async with ctx.typing():
+            try:
+                saved = await client.create_discord_submission(str(ctx.author.id), tx)
+                spec = build_submission_created_embed(saved, dashboard_url=server_url)
+            except ServerApiError as exc:
+                if exc.status_code == 404:
+                    await ctx.send(
+                        "Bind your Discord account first: open Web UI **Account -> Generate Link Code**, "
+                        "then run `[p]fcf link <code>` or `/fc link <code>`."
+                    )
+                    return
+                await self._send_api_error(ctx, exc)
+                return
+            except Exception as exc:
+                await self._send_api_error(ctx, exc)
+                return
+
+        await ctx.send(embed=to_discord_embed(spec))
 
     @fcfinance.command(name="audit")
     @commands.guild_only()
@@ -278,9 +422,9 @@ class FinanceCommands(MixinMeta):
             return
         client, server_url = ctx_server
 
-        auditor = ctx.author.display_name
         async with ctx.typing():
             try:
+                auditor = await self.resolve_actor_name(ctx.guild, ctx.author)
                 result = await client.record_chest_audit(
                     actual_gil=amount,
                     audited_by=auditor,
@@ -317,7 +461,8 @@ class FinanceCommands(MixinMeta):
 
         async with ctx.typing():
             try:
-                await client.append_transaction(tx)
+                actor = await self.resolve_actor_name(ctx.guild, ctx.author)
+                await client.append_transaction(tx, created_by=actor)
                 spec = build_log_confirmation_embed(tx, dashboard_url=server_url)
             except Exception as exc:
                 await self._send_api_error(ctx, exc)

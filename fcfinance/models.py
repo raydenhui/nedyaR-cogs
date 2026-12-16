@@ -196,6 +196,29 @@ class TransactionInput:
     details: str = ""
 
 
+@dataclass(frozen=True)
+class DiscordProfileBinding:
+    bound: bool
+    subject: str
+    user_id: int
+    username: str
+    character_name: str
+    role: str
+    is_active: bool
+    discord_user_id: str
+    discord_username: str
+    total_deposit: str = "0"
+    share: str = "0.0%"
+    deposit_count: str = "0"
+    borrowed: str = "0"
+    repaid: str = "0"
+    arrears: str = "0"
+    status: str = "-"
+    active_loans: tuple[ActiveLoan, ...] = ()
+    pending_submissions: int = 0
+    recent_transactions: tuple[LedgerEntry, ...] = ()
+
+
 def parse_gil(value: str | int | float) -> int:
     """Parse human-friendly Gil amounts such as '1,500,000', '1.5m', '450k', or '+250000'."""
     if isinstance(value, bool):
@@ -288,6 +311,31 @@ def parse_loan_tail(tail: str, default_days: int = 0) -> tuple[int, str]:
         rest = parts[1].strip() if len(parts) > 1 else ""
         return days, rest
     return default_days, cleaned
+
+
+def parse_submit_tail(kind: str, tail: str) -> tuple[str, int, str]:
+    """Parse prefix `[p]fcf submit` tail into `(category, no_interest_days, details)`."""
+    k = kind.strip().lower()
+    cleaned = tail.strip()
+    if k in ("income", "expense"):
+        if not cleaned:
+            return "Others", 0, ""
+        valid = INCOME_CATEGORIES if k == "income" else EXPENSE_CATEGORIES
+        low = cleaned.lower()
+        for cat in valid:
+            if low.startswith(cat.lower()) and (len(cleaned) == len(cat) or cleaned[len(cat)].isspace()):
+                return cat, 0, cleaned[len(cat) :].strip()
+        parts = cleaned.split(maxsplit=1)
+        try:
+            canonical = normalize_category(parts[0], k)
+            rest = parts[1].strip() if len(parts) > 1 else ""
+            return canonical, 0, rest
+        except ValueError:
+            return "Others", 0, cleaned
+    if k == "loan":
+        days, details = parse_loan_tail(cleaned)
+        return "", days, details
+    return "", 0, cleaned
 
 
 def ledger_entry_key(entry: LedgerEntry) -> str:

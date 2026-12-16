@@ -14,6 +14,7 @@ from .models import (
     AuditResult,
     ChestResourceItem,
     ConsumablesStock,
+    DiscordProfileBinding,
     LedgerEntry,
     MemberSummary,
     OverviewSnapshot,
@@ -35,6 +36,10 @@ class ServerNotConfiguredError(Exception):
 
 class ServerApiError(Exception):
     """Raised when CompanyLedger-Server returns an HTTP or payload error."""
+
+    def __init__(self, message: str, *, status_code: int = 0):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def validate_server_url(raw_url: str) -> str:
@@ -115,7 +120,8 @@ class CompanyLedgerServerClient:
                     if isinstance(payload, dict):
                         detail = str(payload.get("error") or payload.get("message") or "")
                 raise ServerApiError(
-                    f"HTTP {resp.status}{': ' + detail if detail else ''}"
+                    f"HTTP {resp.status}{': ' + detail if detail else ''}",
+                    status_code=resp.status,
                 )
             data = await resp.json(content_type=None)
             return data if isinstance(data, dict) else {}
@@ -277,30 +283,31 @@ class CompanyLedgerServerClient:
             stock=stock,
         )
 
+    @staticmethod
+    def _to_ledger_entry(item: dict[str, Any]) -> LedgerEntry:
+        return LedgerEntry(
+            date=str(item.get("tx_date") or ""),
+            tx_type=str(item.get("kind") or "").title(),
+            category=str(item.get("category") or ""),
+            scope=str(item.get("scope") or "").replace("_", " ").title(),
+            member=str(item.get("member_name") or ""),
+            amount=format_gil(int(item.get("amount_gil") or 0)),
+            chest_flow=format_gil(int(item.get("chest_flow_gil") or 0), signed=True),
+            asset_impact=format_gil(int(item.get("asset_impact_gil") or 0), signed=True),
+            chest_balance=format_gil(int(item.get("chest_balance_gil") or 0)),
+            details=str(item.get("details") or ""),
+            submitted=str(item.get("created_at") or ""),
+        )
+
     async def fetch_ledger(self, limit: int = 500) -> list[LedgerEntry]:
         data = await self._request(
             "GET", f"/api/v1/transactions?limit={limit}&order=asc"
         )
-        entries: list[LedgerEntry] = []
-        for item in data.get("items") or []:
-            if not isinstance(item, dict):
-                continue
-            entries.append(
-                LedgerEntry(
-                    date=str(item.get("tx_date") or ""),
-                    tx_type=str(item.get("kind") or "").title(),
-                    category=str(item.get("category") or ""),
-                    scope=str(item.get("scope") or "").replace("_", " ").title(),
-                    member=str(item.get("member_name") or ""),
-                    amount=format_gil(int(item.get("amount_gil") or 0)),
-                    chest_flow=format_gil(int(item.get("chest_flow_gil") or 0), signed=True),
-                    asset_impact=format_gil(int(item.get("asset_impact_gil") or 0), signed=True),
-                    chest_balance=format_gil(int(item.get("chest_balance_gil") or 0)),
-                    details=str(item.get("details") or ""),
-                    submitted=str(item.get("created_at") or ""),
-                )
-            )
-        return entries
+        return [
+            self._to_ledger_entry(item)
+            for item in (data.get("items") or [])
+            if isinstance(item, dict)
+        ]
 
     async def record_chest_audit(
         self,
@@ -331,24 +338,25 @@ class CompanyLedgerServerClient:
             notes=str(data.get("notes") or notes.strip()),
         )
 
-    async def append_transaction(self, tx: TransactionInput) -> dict[str, Any]:
+    async def append_transaction(
+        self, tx: TransactionInput, *, created_by: str = ""
+    ) -> dict[str, Any]:
         kind = tx.kind.lower()
         if kind == "repay":
             kind = "repayment"
-        return await self._request(
-            "POST",
-            "/api/v1/transactions",
-            json={
-                "kind": kind,
-                "category": tx.category,
-                "member_name": tx.member.strip(),
-                "amount_gil": tx.amount,
-                "tx_date": normalize_date_iso(tx.date_str),
-                "no_interest_days": max(0, tx.no_interest_days),
-                "details": tx.details.strip(),
-                "source": "discord",
-            },
-        )
+        payload: dict[str, Any] = {
+            "kind": kind,
+            "category": tx.category,
+            "member_name": tx.member.strip(),
+            "amount_gil": tx.amount,
+            "tx_date": normalize_date_iso(tx.date_str),
+            "no_interest_days": max(0, tx.no_interest_days),
+            "details": tx.details.strip(),
+            "source": "discord",
+        }
+        if created_by.strip():
+            payload["created_by"] = created_by.strip()
+        return await self._request("POST", "/api/v1/transactions", json=payload)
 
     async def upsert_submarine_slot(
         self,
@@ -484,35 +492,142 @@ class CompanyLedgerServerClient:
         )
         return self._to_resource(data)
 
+    @staticmethod
+    def _to_pending_submission(it: dict[str, Any]) -> PendingSubmissionItem:
+        return PendingSubmissionItem(
+            id=int(it.get("id") or 0),
+            submitted_by=str(it.get("submitted_by_name") or "-"),
+            tx_date=str(it.get("tx_date") or ""),
+            kind=str(it.get("kind") or ""),
+            category=str(it.get("category") or ""),
+            member_name=str(it.get("member_name") or ""),
+            amount_gil=int(it.get("amount_gil") or 0),
+            details=str(it.get("details") or ""),
+            status=str(it.get("status") or "pending"),
+            review_note=str(it.get("review_note") or ""),
+        )
+
+    @classmethod
+    def _parse_discord_profile(cls, data: dict[str, Any]) -> DiscordProfileBinding:
+        summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
+        member = summary.get("member") if isinstance(summary.get("member"), dict) else {}
+        loans = tuple(
+            ActiveLoan(
+                member=str(loan.get("member") or "-"),
+                principal=format_gil(int(loan.get("principal_gil") or 0)),
+                due_date=str(loan.get("due_date") or "-"),
+                overdue_days=str(int(loan.get("overdue_days") or 0)),
+                total_owed=format_gil(int(loan.get("total_owed_gil") or 0)),
+            )
+            for loan in (summary.get("active_loans") or [])
+            if isinstance(loan, dict)
+        )
+        recent = tuple(
+            cls._to_ledger_entry(item)
+            for item in (summary.get("recent_transactions") or [])
+            if isinstance(item, dict)
+        )
+        return DiscordProfileBinding(
+            bound=bool(data.get("bound", True)),
+            subject=str(data.get("subject") or ""),
+            user_id=int(data.get("user_id") or 0),
+            username=str(data.get("username") or ""),
+            character_name=str(data.get("character_name") or ""),
+            role=str(data.get("role") or "member"),
+            is_active=bool(data.get("is_active", True)),
+            discord_user_id=str(data.get("discord_user_id") or ""),
+            discord_username=str(data.get("discord_username") or ""),
+            total_deposit=format_gil(int(member.get("total_deposit_gil") or 0)),
+            share=f"{float(member.get('share_percent') or 0.0):.1f}%",
+            deposit_count=str(int(member.get("deposit_count") or 0)),
+            borrowed=format_gil(int(member.get("borrowed_gil") or 0)),
+            repaid=format_gil(int(member.get("repaid_gil") or 0)),
+            arrears=format_gil(int(member.get("arrears_gil") or 0)),
+            status=str(member.get("status") or "-"),
+            active_loans=loans,
+            pending_submissions=int(summary.get("pending_submissions") or 0),
+            recent_transactions=recent,
+        )
+
     async def fetch_submissions(self, status: str = "pending") -> list[PendingSubmissionItem]:
         q = f"?status={status.strip()}" if status.strip() else ""
         data = await self._request("GET", f"/api/v1/submissions{q}")
-        out: list[PendingSubmissionItem] = []
-        for it in data.get("items") or []:
-            if not isinstance(it, dict):
-                continue
-            out.append(
-                PendingSubmissionItem(
-                    id=int(it.get("id") or 0),
-                    submitted_by=str(it.get("submitted_by_name") or "-"),
-                    tx_date=str(it.get("tx_date") or ""),
-                    kind=str(it.get("kind") or ""),
-                    category=str(it.get("category") or ""),
-                    member_name=str(it.get("member_name") or ""),
-                    amount_gil=int(it.get("amount_gil") or 0),
-                    details=str(it.get("details") or ""),
-                    status=str(it.get("status") or "pending"),
-                    review_note=str(it.get("review_note") or ""),
-                )
-            )
-        return out
+        return [
+            self._to_pending_submission(it)
+            for it in (data.get("items") or [])
+            if isinstance(it, dict)
+        ]
 
-    async def approve_submission(self, submission_id: int) -> dict[str, Any]:
-        return await self._request("POST", f"/api/v1/submissions/{int(submission_id)}/approve", json={})
+    async def approve_submission(
+        self, submission_id: int, *, reviewed_by: str = ""
+    ) -> dict[str, Any]:
+        payload = {"reviewed_by": reviewed_by.strip()} if reviewed_by.strip() else {}
+        return await self._request(
+            "POST", f"/api/v1/submissions/{int(submission_id)}/approve", json=payload
+        )
 
-    async def reject_submission(self, submission_id: int, review_note: str = "") -> dict[str, Any]:
+    async def reject_submission(
+        self, submission_id: int, review_note: str = "", *, reviewed_by: str = ""
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"review_note": review_note.strip()}
+        if reviewed_by.strip():
+            payload["reviewed_by"] = reviewed_by.strip()
         return await self._request(
             "POST",
             f"/api/v1/submissions/{int(submission_id)}/reject",
-            json={"review_note": review_note.strip()},
+            json=payload,
         )
+
+    async def claim_discord_link(
+        self, code: str, discord_user_id: str, discord_username: str = ""
+    ) -> DiscordProfileBinding:
+        data = await self._request(
+            "POST",
+            "/api/v1/discord/link/claim",
+            json={
+                "code": code.strip(),
+                "discord_user_id": str(discord_user_id).strip(),
+                "discord_username": discord_username.strip(),
+            },
+        )
+        return self._parse_discord_profile(data)
+
+    async def unlink_discord(self, discord_user_id: str) -> dict[str, Any]:
+        return await self._request(
+            "DELETE", f"/api/v1/discord/links/{str(discord_user_id).strip()}"
+        )
+
+    async def fetch_discord_profile(
+        self, discord_user_id: str
+    ) -> Optional[DiscordProfileBinding]:
+        try:
+            data = await self._request(
+                "GET", f"/api/v1/discord/users/{str(discord_user_id).strip()}"
+            )
+        except ServerApiError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        return self._parse_discord_profile(data)
+
+    async def create_discord_submission(
+        self, discord_user_id: str, tx: TransactionInput
+    ) -> PendingSubmissionItem:
+        kind = tx.kind.lower()
+        if kind == "repay":
+            kind = "repayment"
+        data = await self._request(
+            "POST",
+            "/api/v1/discord/submissions",
+            json={
+                "discord_user_id": str(discord_user_id).strip(),
+                "kind": kind,
+                "category": tx.category,
+                "member_name": tx.member.strip(),
+                "amount_gil": tx.amount,
+                "tx_date": normalize_date_iso(tx.date_str),
+                "no_interest_days": max(0, tx.no_interest_days),
+                "details": tx.details.strip(),
+            },
+        )
+        return self._to_pending_submission(data)

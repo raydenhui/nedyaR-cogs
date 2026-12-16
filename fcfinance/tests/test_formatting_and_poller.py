@@ -4,17 +4,22 @@ from fcfinance.formatting import (
     COLOR_GREEN,
     COLOR_RED,
     build_audit_embed,
+    build_discord_link_embed,
+    build_discord_profile_embed,
     build_new_transaction_embed,
     build_overview_embed,
     build_pending_submission_alert_embed,
     build_resources_embed,
     build_stock_update_embed,
     build_submarine_return_alert_embed,
+    build_submission_created_embed,
     build_submissions_embed,
 )
 from fcfinance.models import (
+    ActiveLoan,
     AuditResult,
     ChestResourceItem,
+    DiscordProfileBinding,
     LedgerEntry,
     OverviewSnapshot,
     PendingSubmissionItem,
@@ -151,6 +156,40 @@ def test_overview_savings_goal_and_new_embeds():
     slot = SubmarineSlot("Sub 1", "Syldra", "110", "S+S+U+C", "OJ", "Ready!", "450,000", "", return_time_unix=100)
     ret_embed = build_submarine_return_alert_embed(slot)
     assert "Syldra" in ret_embed.description
+
+
+def test_discord_binding_and_submission_created_embeds():
+    profile = DiscordProfileBinding(
+        bound=True,
+        subject="user:2",
+        user_id=2,
+        username="krile",
+        character_name="Krile Baldesion",
+        role="officer",
+        is_active=True,
+        discord_user_id="111222333444555666",
+        discord_username="krile_dc",
+        total_deposit="5,000,000",
+        share="25.0%",
+        deposit_count="3",
+        arrears="250,000",
+        active_loans=(ActiveLoan("Krile Baldesion", "250,000", "2026-12-20", "0", "250,000"),),
+        pending_submissions=1,
+        recent_transactions=(_entry("2026-12-13", "10:00", tx_type="Deposit", amount="500,000"),),
+    )
+    link_embed = build_discord_link_embed(profile, dashboard_url="https://ledger.example.com")
+    assert link_embed.color == COLOR_GREEN
+    assert any("Krile Baldesion" in f.value for f in link_embed.fields)
+
+    me_embed = build_discord_profile_embed(profile, dashboard_url="https://ledger.example.com")
+    assert "Krile Baldesion" in me_embed.title
+    assert any("5,000,000 Gil" in f.value for f in me_embed.fields)
+    assert any(f.name == "Active Loans" for f in me_embed.fields)
+
+    subm = PendingSubmissionItem(12, "Krile Baldesion", "2026-12-16", "deposit", "", "Krile Baldesion", 500_000, "Dues", "pending")
+    created_embed = build_submission_created_embed(subm, dashboard_url="https://ledger.example.com")
+    assert created_embed.color == COLOR_AMBER
+    assert "#12" in created_embed.title
 
 
 def test_poller_diff_returning_submarines_and_submissions():

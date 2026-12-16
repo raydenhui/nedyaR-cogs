@@ -7,6 +7,7 @@ from .models import (
     ActiveLoan,
     AuditResult,
     ChestResourceItem,
+    DiscordProfileBinding,
     LedgerEntry,
     MemberSummary,
     OverviewSnapshot,
@@ -510,5 +511,92 @@ def build_pending_submission_alert_embed(
         color=COLOR_AMBER,
         fields=tuple(fields),
         footer="Approve or reject directly from the buttons below or Web UI.",
+        url=dashboard_url,
+    )
+
+
+def build_discord_link_embed(
+    profile: DiscordProfileBinding,
+    *,
+    dashboard_url: Optional[str] = None,
+) -> EmbedSpec:
+    char_display = profile.character_name or "(Not set — set in Web UI Account)"
+    fields = (
+        EmbedFieldSpec("Server Username", profile.username or "-", True),
+        EmbedFieldSpec("In-Game Character", char_display, True),
+        EmbedFieldSpec("Server Role", profile.role.title(), True),
+    )
+    return EmbedSpec(
+        title="Discord Account Linked",
+        description=(
+            "Your Discord account is now bound to your `CompanyLedger-Server` profile. "
+            "Use `/fc me` to view your balance or `/fc submit` to propose entries."
+        ),
+        color=COLOR_GREEN,
+        fields=fields,
+        footer="Unlink anytime with /fc unlink or in Web UI Account settings.",
+        url=dashboard_url,
+    )
+
+
+def build_discord_profile_embed(
+    profile: DiscordProfileBinding,
+    *,
+    dashboard_url: Optional[str] = None,
+) -> EmbedSpec:
+    char_name = profile.character_name or profile.username or "Member"
+    fields: list[EmbedFieldSpec] = [
+        EmbedFieldSpec("In-Game Character", profile.character_name or "(Not set)", True),
+        EmbedFieldSpec("Account Role", f"{profile.role.title()} ({profile.username})", True),
+        EmbedFieldSpec("Account Status", "Active ✓" if profile.is_active else "Disabled", True),
+        EmbedFieldSpec("Total Deposits", f"{profile.total_deposit} Gil ({profile.share}, {profile.deposit_count}x)", True),
+        EmbedFieldSpec("Outstanding Loans", f"{profile.arrears} Gil", True),
+        EmbedFieldSpec("Pending Proposals", str(profile.pending_submissions), True),
+    ]
+    if profile.active_loans:
+        loan_lines = [
+            f"• Principal {l.principal} · Due {l.due_date} · **Owed {l.total_owed} Gil**"
+            for l in profile.active_loans[:5]
+        ]
+        fields.append(EmbedFieldSpec("Active Loans", "\n".join(loan_lines)[:1024], False))
+    if profile.recent_transactions:
+        tx_lines = [
+            f"`{tx.date}` **{tx.tx_type}** ({tx.amount} Gil){' — ' + tx.details if tx.details else ''}"
+            for tx in profile.recent_transactions[:5]
+        ]
+        fields.append(EmbedFieldSpec("Recent Activity", "\n".join(tx_lines)[:1024], False))
+
+    return EmbedSpec(
+        title=f"{char_name} — CompanyLedger Profile",
+        description=f"Linked to Discord `{profile.discord_username or profile.discord_user_id}`",
+        color=COLOR_GREEN if profile.is_active else COLOR_RED,
+        fields=tuple(fields),
+        footer="Synced live with CompanyLedger-Server",
+        url=dashboard_url,
+    )
+
+
+def build_submission_created_embed(
+    item: PendingSubmissionItem,
+    *,
+    dashboard_url: Optional[str] = None,
+) -> EmbedSpec:
+    fields: list[EmbedFieldSpec] = [
+        EmbedFieldSpec("Submission ID", f"#{item.id}", True),
+        EmbedFieldSpec("Type", item.kind.title(), True),
+        EmbedFieldSpec("Amount", f"{format_gil(item.amount_gil)} Gil", True),
+        EmbedFieldSpec("Character", item.member_name or item.submitted_by, True),
+        EmbedFieldSpec("Status", item.status.title(), True),
+    ]
+    if item.category:
+        fields.append(EmbedFieldSpec("Category", item.category, True))
+    if item.details:
+        fields.append(EmbedFieldSpec("Details", item.details[:1024], False))
+    return EmbedSpec(
+        title=f"Proposal Submitted (#{item.id})",
+        description="Your entry has been queued for FC officer review.",
+        color=COLOR_AMBER,
+        fields=tuple(fields),
+        footer="Officers can approve or reject in /fc pending or Web UI.",
         url=dashboard_url,
     )

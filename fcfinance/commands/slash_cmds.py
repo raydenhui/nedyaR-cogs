@@ -1,4 +1,4 @@
-"""Discord ``/fc`` application command group (12 subcommands, <= Discord's 25 cap)."""
+"""Discord ``/fc`` application command group (16 subcommands, <= Discord's 25 cap)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from redbot.core import app_commands
 from ..embeds import to_discord_embed
 from ..formatting import (
     build_audit_embed,
+    build_discord_link_embed,
+    build_discord_profile_embed,
     build_log_confirmation_embed,
     build_members_embed,
     build_overview_embed,
@@ -20,6 +22,7 @@ from ..formatting import (
     build_resources_embed,
     build_stock_update_embed,
     build_submarines_embed,
+    build_submission_created_embed,
     build_submissions_embed,
 )
 from ..models import (
@@ -105,14 +108,17 @@ class SubmissionReviewView(discord.ui.View):
 
         await interaction.response.defer(ephemeral=True)
         try:
+            actor = await self._cog.resolve_actor_name(interaction.guild, interaction.user)
             if approve:
-                await client.approve_submission(sub_id)
-                verdict = f"Approved submission **#{sub_id}** and posted to ledger (by {interaction.user.display_name})."
+                await client.approve_submission(sub_id, reviewed_by=actor)
+                verdict = f"Approved submission **#{sub_id}** and posted to ledger (by {actor})."
             else:
                 await client.reject_submission(
-                    sub_id, review_note=f"Rejected via Discord by {interaction.user.display_name}"
+                    sub_id,
+                    review_note=f"Rejected via Discord by {actor}",
+                    reviewed_by=actor,
                 )
-                verdict = f"Rejected submission **#{sub_id}** (by {interaction.user.display_name})."
+                verdict = f"Rejected submission **#{sub_id}** (by {actor})."
         except (ServerApiError, ServerNotConfiguredError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
             await interaction.followup.send(f"Failed to update submission #{sub_id}: {exc}", ephemeral=True)
             return
@@ -256,25 +262,36 @@ class SlashCommands:
         try:
             parsed_amount = parse_gil(amount)
             canonical_cat = normalize_category(category or "Others", kind) if kind in ("income", "expense") else ""
-            if kind in ("deposit", "loan", "repay") and not member.strip():
-                raise ValueError("Member name is required for deposit, loan, or repayment.")
-            tx = TransactionInput(
-                kind=kind,
-                amount=parsed_amount,
-                date_str=normalize_date_iso(),
-                member=member.strip(),
-                category=canonical_cat,
-                no_interest_days=no_interest_days if kind == "loan" else 0,
-                details=details.strip(),
-            )
         except ValueError as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
 
         await interaction.response.defer()
         try:
-            await client.append_transaction(tx)
+            target_member = member.strip()
+            if kind in ("deposit", "loan", "repay") and not target_member:
+                profile = await self.get_bound_profile(interaction.guild, interaction.user)
+                if profile and profile.bound and profile.character_name.strip():
+                    target_member = profile.character_name.strip()
+                else:
+                    raise ValueError(
+                        "Member name is required for deposit, loan, or repayment (or bind your character via `/fc link`)."
+                    )
+            tx = TransactionInput(
+                kind=kind,
+                amount=parsed_amount,
+                date_str=normalize_date_iso(),
+                member=target_member,
+                category=canonical_cat,
+                no_interest_days=no_interest_days if kind == "loan" else 0,
+                details=details.strip(),
+            )
+            actor = await self.resolve_actor_name(interaction.guild, interaction.user)
+            await client.append_transaction(tx, created_by=actor)
             spec = build_log_confirmation_embed(tx, dashboard_url=server_url)
+        except ValueError as exc:
+            await interaction.followup.send(str(exc), ephemeral=True)
+            return
         except Exception as exc:
             await self._slash_send_error(interaction, exc)
             return
@@ -304,9 +321,10 @@ class SlashCommands:
 
         await interaction.response.defer()
         try:
+            actor = await self.resolve_actor_name(interaction.guild, interaction.user)
             result = await client.record_chest_audit(
                 actual_gil=amount,
-                audited_by=interaction.user.display_name,
+                audited_by=actor,
                 notes=notes,
             )
             spec = build_audit_embed(result, dashboard_url=server_url)
@@ -494,6 +512,7 @@ class SlashCommands:
 
         await interaction.response.defer()
         try:
+            actor = await self.resolve_actor_name(interaction.guild, interaction.user)
             resp = await client.update_stock(
                 chest_mrm=chest_mrm,
                 chest_ceruleum=chest_ceruleum,
@@ -501,7 +520,7 @@ class SlashCommands:
                 delta_mrm=delta_mrm,
                 delta_ceruleum=delta_ceruleum,
                 expense_gil=exp,
-                captured_by=interaction.user.display_name,
+                captured_by=actor,
             )
             spec = build_stock_update_embed(resp, dashboard_url=server_url)
         except Exception as exc:
@@ -592,6 +611,147 @@ class SlashCommands:
     @fc_slash.command(name="members", description="Show FC member deposit shares and active loans")
     async def slash_members(self, interaction: discord.Interaction) -> None:
         await self._send_members_or_loans(interaction)
+
+    @fc_slash.command(name="link", description="Bind your Discord account to your CompanyLedger-Server profile")
+    @app_commands.describe(code="One-time code generated in Web UI -> Account -> Generate Link Code")
+    async def slash_link(self, interaction: discord.Interaction, code: str) -> None:
+        srv = await self._slash_require_server(interaction)
+        if not srv:
+            return
+        client, server_url = srv
+        await interaction.response.defer(ephemeral=True)
+        try:
+            profile = await client.claim_discord_link(
+                code, str(interaction.user.id), interaction.user.name
+            )
+            self.invalidate_bound_profile(interaction.guild.id, interaction.user.id)
+            spec = build_discord_link_embed(profile, dashboard_url=server_url)
+        except Exception as exc:
+            await self._slash_send_error(interaction, exc)
+            return
+        await interaction.followup.send(embed=to_discord_embed(spec), ephemeral=True)
+
+    @fc_slash.command(name="unlink", description="Unbind your Discord account from CompanyLedger-Server")
+    async def slash_unlink(self, interaction: discord.Interaction) -> None:
+        srv = await self._slash_require_server(interaction)
+        if not srv:
+            return
+        client, _ = srv
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await client.unlink_discord(str(interaction.user.id))
+            self.invalidate_bound_profile(interaction.guild.id, interaction.user.id)
+        except ServerApiError as exc:
+            if exc.status_code == 404:
+                await interaction.followup.send(
+                    "Your Discord account is not currently linked to any CompanyLedger profile.",
+                    ephemeral=True,
+                )
+                return
+            await self._slash_send_error(interaction, exc)
+            return
+        except Exception as exc:
+            await self._slash_send_error(interaction, exc)
+            return
+        await interaction.followup.send(
+            "Unlinked your Discord account from `CompanyLedger-Server`.",
+            ephemeral=True,
+        )
+
+    @fc_slash.command(name="me", description="Show your linked CompanyLedger character, deposits, loans & proposals")
+    @app_commands.describe(private="Only visible to you (default: True)")
+    async def slash_me(
+        self, interaction: discord.Interaction, private: bool = True
+    ) -> None:
+        srv = await self._slash_require_server(interaction)
+        if not srv:
+            return
+        _, server_url = srv
+        await interaction.response.defer(ephemeral=private)
+        profile = await self.get_bound_profile(
+            interaction.guild, interaction.user, force_refresh=True
+        )
+        if not profile or not profile.bound:
+            await interaction.followup.send(
+                "Your Discord account is not linked yet.\n"
+                f"1. Sign in to **CompanyLedger-Server** ({server_url})\n"
+                "2. Open **Account -> Generate Link Code**\n"
+                "3. Run `/fc link <code>`",
+                ephemeral=True,
+            )
+            return
+        spec = build_discord_profile_embed(profile, dashboard_url=server_url)
+        await interaction.followup.send(embed=to_discord_embed(spec), ephemeral=private)
+
+    @fc_slash.command(name="submit", description="Propose a treasury entry for officer review using your bound character")
+    @app_commands.describe(
+        kind="Transaction type",
+        amount="Amount in Gil (e.g. 450k, 1.5m)",
+        category="Category for income/expense",
+        details="Optional notes",
+        no_interest_days="Grace days before overdue interest (loans only)",
+    )
+    @app_commands.choices(
+        kind=[
+            app_commands.Choice(name="Deposit", value="deposit"),
+            app_commands.Choice(name="Income", value="income"),
+            app_commands.Choice(name="Expense", value="expense"),
+            app_commands.Choice(name="Loan", value="loan"),
+            app_commands.Choice(name="Repayment", value="repay"),
+        ]
+    )
+    @app_commands.autocomplete(category=_category_autocomplete)
+    async def slash_submit(
+        self,
+        interaction: discord.Interaction,
+        kind: str,
+        amount: str,
+        category: str = "",
+        details: str = "",
+        no_interest_days: app_commands.Range[int, 0, 365] = 14,
+    ) -> None:
+        srv = await self._slash_require_server(interaction)
+        if not srv:
+            return
+        client, server_url = srv
+        try:
+            parsed_amount = parse_gil(amount)
+            canonical_cat = (
+                normalize_category(category or "Others", kind)
+                if kind in ("income", "expense")
+                else ""
+            )
+            tx = TransactionInput(
+                kind=kind,
+                amount=parsed_amount,
+                date_str=normalize_date_iso(),
+                category=canonical_cat,
+                no_interest_days=no_interest_days if kind == "loan" else 0,
+                details=details.strip(),
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        try:
+            saved = await client.create_discord_submission(
+                str(interaction.user.id), tx
+            )
+            spec = build_submission_created_embed(saved, dashboard_url=server_url)
+        except ServerApiError as exc:
+            if exc.status_code == 404:
+                await interaction.followup.send(
+                    "Bind your Discord account first: open Web UI **Account -> Generate Link Code**, then run `/fc link <code>`.",
+                    ephemeral=True,
+                )
+                return
+            await self._slash_send_error(interaction, exc)
+            return
+        except Exception as exc:
+            await self._slash_send_error(interaction, exc)
+            return
+        await interaction.followup.send(embed=to_discord_embed(spec), ephemeral=True)
 
     async def _send_members_or_loans(self, interaction: discord.Interaction) -> None:
         srv = await self._slash_require_server(interaction)
