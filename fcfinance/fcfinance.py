@@ -19,10 +19,12 @@ from .formatting import (
     build_pending_submission_alert_embed,
     build_submarine_return_alert_embed,
 )
+from .models import DiscordProfileBinding
 from .poller import diff_new_entries, diff_new_submissions, diff_returning_submarines
 from .server_api import CompanyLedgerServerClient
 
 log = logging.getLogger("red.nedyar.fcfinance")
+PROFILE_CACHE_TTL = 30.0
 
 DEFAULT_GUILD = {
     "server_url": None,
@@ -51,6 +53,9 @@ class FCFinance(
         )
         self.config.register_guild(**DEFAULT_GUILD)
         self._server_clients: dict[int, tuple[str, str, CompanyLedgerServerClient]] = {}
+        self._profile_cache: dict[
+            tuple[int, int], tuple[float, Optional[DiscordProfileBinding]]
+        ] = {}
         self._last_poll_at: dict[int, float] = {}
 
     async def cog_load(self) -> None:
@@ -63,6 +68,7 @@ class FCFinance(
         for _, _, client in list(self._server_clients.values()):
             await client.close()
         self._server_clients.clear()
+        self._profile_cache.clear()
 
     async def get_guild_server_client(
         self, guild: Optional[discord.Guild]
@@ -88,6 +94,63 @@ class FCFinance(
         cached = self._server_clients.pop(guild_id, None)
         if cached:
             await cached[2].close()
+        for key in [k for k in self._profile_cache if k[0] == guild_id]:
+            self._profile_cache.pop(key, None)
+
+    def invalidate_bound_profile(self, guild_id: int, user_id: int) -> None:
+        self._profile_cache.pop((int(guild_id), int(user_id)), None)
+
+    async def get_bound_profile(
+        self,
+        guild: Optional[discord.Guild],
+        user,
+        *,
+        force_refresh: bool = False,
+    ) -> Optional[DiscordProfileBinding]:
+        if guild is None or user is None:
+            return None
+        user_id = getattr(user, "id", None)
+        if not user_id:
+            return None
+
+        cache_key = (int(guild.id), int(user_id))
+        now = time.monotonic()
+        if not force_refresh and cache_key in self._profile_cache:
+            cached_at, cached_prof = self._profile_cache[cache_key]
+            if (now - cached_at) < PROFILE_CACHE_TTL:
+                return cached_prof
+
+        client, _ = await self.get_guild_server_client(guild)
+        if not client or not client.is_configured:
+            return None
+        try:
+            profile = await client.fetch_discord_profile(str(user_id))
+        except Exception as exc:
+            log.debug(
+                "Bound profile lookup failed for guild %s user %s: %s",
+                guild.id,
+                user_id,
+                exc,
+            )
+            return None
+
+        self._profile_cache[cache_key] = (now, profile)
+        return profile
+
+    async def resolve_actor_name(
+        self, guild: Optional[discord.Guild], user
+    ) -> str:
+        fallback = (
+            getattr(user, "display_name", None)
+            or getattr(user, "name", None)
+            or "Discord User"
+        )
+        profile = await self.get_bound_profile(guild, user)
+        if profile and profile.bound:
+            bound_name = profile.character_name.strip() or profile.username.strip()
+            if bound_name:
+                return bound_name
+        return str(fallback)
 
     async def can_log_member(self, guild: Optional[discord.Guild], user) -> bool:
         if user is None:
@@ -102,6 +165,14 @@ class FCFinance(
             log_role_id = await self.config.guild(guild).log_role_id()
             if log_role_id and any(r.id == log_role_id for r in user.roles):
                 return True
+        profile = await self.get_bound_profile(guild, user)
+        if (
+            profile
+            and profile.bound
+            and profile.is_active
+            and profile.role.lower() in ("admin", "officer")
+        ):
+            return True
         return False
 
     async def can_log_finance(self, ctx: commands.Context) -> bool:

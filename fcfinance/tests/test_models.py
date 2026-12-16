@@ -10,6 +10,7 @@ from fcfinance.models import (
     parse_duration_minutes,
     parse_gil,
     parse_loan_tail,
+    parse_submit_tail,
 )
 
 
@@ -57,6 +58,15 @@ def test_parse_loan_tail():
     assert parse_loan_tail("Gear meld") == (0, "Gear meld")
     assert parse_loan_tail("") == (0, "")
     assert parse_loan_tail("14") == (14, "")
+
+
+def test_parse_submit_tail():
+    assert parse_submit_tail("income", "sub OJ salvage") == ("Submarine / Workshop", 0, "OJ salvage")
+    assert parse_submit_tail("expense", "mrm Bought 100 tanks") == ("Consumables Buying", 0, "Bought 100 tanks")
+    assert parse_submit_tail("expense", "Market repair fund") == ("Others", 0, "Market repair fund")
+    assert parse_submit_tail("expense", "") == ("Others", 0, "")
+    assert parse_submit_tail("loan", "21 Relic craft") == ("", 21, "Relic craft")
+    assert parse_submit_tail("deposit", "Monthly dues") == ("", 0, "Monthly dues")
 
 
 def test_normalize_date_iso_rejects_bad_format():

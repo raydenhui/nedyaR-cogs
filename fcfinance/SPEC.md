@@ -47,8 +47,14 @@ Multi-word FFXIV names (for example `"Tataru Taru"`) must be quoted when passed 
 | `/fc sub-dispatch <slot> <name> [duration] ...` | Logger / Admin | Configure or manually dispatch submarine slot `1..4` |
 | `/fc sub-return <slot> [salvage] [loot] [next_duration]` | Logger / Admin | Record returned voyage with optional income entry & re-dispatch |
 | `[p]fcfinance web` | Everyone | Direct link to the configured CompanyLedger-Server Web UI |
+| `[p]fcfinance link <code>` / `/fc link <code>` | Everyone | Bind your Discord user to your Web UI account via 10-minute one-time code |
+| `[p]fcfinance unlink` / `/fc unlink` | Everyone | Unbind your Discord user from `CompanyLedger-Server` |
+| `[p]fcfinance me` / `/fc me` | Everyone | Show your bound character summary, deposits, active loans, and pending proposals |
+| `[p]fcfinance submit <kind> <amount> ...` / `/fc submit` | Linked Member | Submit a pending ledger proposal attributed to your bound character |
 | `[p]fcfinance audit <gil> [notes]` / `/fc audit` | Logger / Admin | Record an in-game Company Chest Gil audit and check variance |
 | `[p]fcfinance log ...` / `/fc log` | Logger / Admin | Post Deposit, Income, Expense, Loan, or Repayment (`450k`, `1.5m`) |
+
+Active server `admin` and `officer` profiles linked via `/fc link` are also recognized as authorized Discord loggers by `can_log_member`, and audits, stock updates, direct transactions, and submission reviews automatically attribute to the caller's bound character name.
 
 ## 4. Testing
 
