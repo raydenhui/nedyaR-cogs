@@ -6,7 +6,7 @@ Manage and monitor an FFXIV Free Company treasury & workshop directly from Disco
 - **Discord <-> Profile Binding** — generate a 10-minute one-time code in `CompanyLedger-Server` **Account** and run `/fc link <code>` (or `[p]fcf link <code>`) to check your personal bank balance (`/fc me`), submit deposits/withdrawals/expenses for review (`/fc submit`), attribute audits/logs to your bound character, and honor server `admin` / `officer` permissions in Discord.
 - **Zero-Plugin Workshop Support** — dispatch 1–4 submarine slots, log voyage returns (with optional income posting and re-dispatch), and adjust MRM / Ceruleum stock straight from Discord.
 - **Interactive Submissions Queue** — inspect pending member reports and approve or reject them with 1-click interactive buttons (`/fc pending` and automated channel alerts).
-- **Automatic Notifications** — poll `CompanyLedger-Server` to announce new ledger entries, returning submarines, and newly proposed member submissions.
+- **Automatic Notifications** — poll `CompanyLedger-Server` to announce new ledger entries, returning submarines (voyages completing within 10 minutes of each other are batched into a single Discord message sent after the last submarine finishes), and newly proposed member submissions.
 
 See [SPEC.md](SPEC.md) for the full specification and setup instructions.
 

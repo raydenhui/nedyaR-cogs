@@ -5,6 +5,7 @@ from typing import Sequence
 from .models import LedgerEntry, PendingSubmissionItem, SubmarineSlot, ledger_entry_key
 
 MAX_SEEN_KEYS = 1000
+SUBMARINE_BATCH_WINDOW_SECONDS = 600
 
 
 def diff_new_entries(
@@ -35,30 +36,80 @@ def diff_new_entries(
     return new_entries, updated[-MAX_SEEN_KEYS:]
 
 
+def diff_returning_submarine_batches(
+    slots: Sequence[SubmarineSlot],
+    now_unix: int,
+    seen_sub_keys: Sequence[str],
+    initialized: bool,
+    *,
+    batch_window_seconds: int = SUBMARINE_BATCH_WINDOW_SECONDS,
+) -> tuple[list[list[SubmarineSlot]], list[str]]:
+    """Group unseen returning submarine voyages completing within ``batch_window_seconds``.
+
+    Each batch is emitted only after its last submarine completes (``return_time_unix <= now_unix``).
+    Pending future clusters remain unseen so they alert together once the final vessel returns.
+    """
+    if not initialized:
+        ready_keys = [
+            f"{slot.slot}:{slot.return_time_unix}"
+            for slot in slots
+            if 0 < slot.return_time_unix <= now_unix
+        ]
+        return [], ready_keys[-MAX_SEEN_KEYS:]
+
+    window = max(0, int(batch_window_seconds))
+    seen_set = set(seen_sub_keys)
+    candidates: list[tuple[SubmarineSlot, str]] = []
+    for slot in slots:
+        if slot.return_time_unix <= 0:
+            continue
+        key = f"{slot.slot}:{slot.return_time_unix}"
+        if key not in seen_set:
+            candidates.append((slot, key))
+
+    candidates.sort(key=lambda pair: (pair[0].return_time_unix, pair[0].slot))
+    clusters: list[list[tuple[SubmarineSlot, str]]] = []
+    for pair in candidates:
+        if (
+            clusters
+            and (pair[0].return_time_unix - clusters[-1][-1][0].return_time_unix) <= window
+        ):
+            clusters[-1].append(pair)
+        else:
+            clusters.append([pair])
+
+    batches: list[list[SubmarineSlot]] = []
+    updated = list(seen_sub_keys)
+    for cluster in clusters:
+        if cluster[-1][0].return_time_unix > now_unix:
+            continue
+        ordered = sorted(cluster, key=lambda pair: pair[0].slot)
+        batches.append([slot for slot, _ in ordered])
+        for _, key in ordered:
+            if key not in seen_set:
+                seen_set.add(key)
+                updated.append(key)
+
+    return batches, updated[-MAX_SEEN_KEYS:]
+
+
 def diff_returning_submarines(
     slots: Sequence[SubmarineSlot],
     now_unix: int,
     seen_sub_keys: Sequence[str],
     initialized: bool,
+    *,
+    batch_window_seconds: int = SUBMARINE_BATCH_WINDOW_SECONDS,
 ) -> tuple[list[SubmarineSlot], list[str]]:
-    """Return newly ready submarine slots (0 < return_time_unix <= now_unix) once per voyage."""
-    ready_pairs = [
-        (slot, f"{slot.slot}:{slot.return_time_unix}")
-        for slot in slots
-        if slot.return_time_unix > 0 and slot.return_time_unix <= now_unix
-    ]
-    if not initialized:
-        return [], [k for _, k in ready_pairs][-MAX_SEEN_KEYS:]
-
-    seen_set = set(seen_sub_keys)
-    returned: list[SubmarineSlot] = []
-    updated = list(seen_sub_keys)
-    for slot, key in ready_pairs:
-        if key not in seen_set:
-            returned.append(slot)
-            seen_set.add(key)
-            updated.append(key)
-    return returned, updated[-MAX_SEEN_KEYS:]
+    """Return newly ready submarine slots once per voyage, flattened from completion batches."""
+    batches, updated = diff_returning_submarine_batches(
+        slots,
+        now_unix,
+        seen_sub_keys,
+        initialized,
+        batch_window_seconds=batch_window_seconds,
+    )
+    return [slot for batch in batches for slot in batch], updated
 
 
 def diff_new_submissions(

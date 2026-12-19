@@ -20,7 +20,11 @@ from .formatting import (
     build_submarine_return_alert_embed,
 )
 from .models import DiscordProfileBinding
-from .poller import diff_new_entries, diff_new_submissions, diff_returning_submarines
+from .poller import (
+    diff_new_entries,
+    diff_new_submissions,
+    diff_returning_submarine_batches,
+)
 from .server_api import CompanyLedgerServerClient
 
 log = logging.getLogger("red.nedyar.fcfinance")
@@ -194,7 +198,7 @@ class FCFinance(
         seen_subms: list[int] = []
         with contextlib.suppress(Exception):
             fleet = await client.fetch_submarines()
-            _, seen_subs = diff_returning_submarines(fleet.slots, now_unix, [], initialized=False)
+            _, seen_subs = diff_returning_submarine_batches(fleet.slots, now_unix, [], initialized=False)
         with contextlib.suppress(Exception):
             subms = await client.fetch_submissions("pending")
             _, seen_subms = diff_new_submissions(subms, [], initialized=False)
@@ -269,11 +273,11 @@ class FCFinance(
         )
         await guild_conf.seen_keys.set(updated_keys)
 
-        returning_subs = []
+        returning_batches = []
         new_subms = []
         with contextlib.suppress(Exception):
             fleet = await client.fetch_submarines()
-            returning_subs, updated_sub_keys = diff_returning_submarines(
+            returning_batches, updated_sub_keys = diff_returning_submarine_batches(
                 fleet.slots, now_unix, seen_sub_alerts, initialized=initialized
             )
             await guild_conf.seen_sub_alerts.set(updated_sub_keys)
@@ -301,8 +305,8 @@ class FCFinance(
                 )
                 break
 
-        for slot in returning_subs:
-            spec = build_submarine_return_alert_embed(slot, dashboard_url=server_url)
+        for batch in returning_batches:
+            spec = build_submarine_return_alert_embed(batch, dashboard_url=server_url)
             with contextlib.suppress(discord.Forbidden, discord.HTTPException):
                 await channel.send(embed=to_discord_embed(spec))
 
