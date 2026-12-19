@@ -11,7 +11,7 @@ Version 2.0.0 — for Red-DiscordBot 3.5+ (Python 3.11+)
 - `models.py`: Dataclasses, Gil parser (`1.5m`, `450k`, `12,500,000`), category aliases, ISO date normalization, loan tail parsing, and ledger deduplication keys.
 - `server_api.py`: Async `aiohttp` client for `CompanyLedger-Server` (`/api/v1/` with Bearer `discord_bot` API keys).
 - `formatting.py` & `embeds.py`: Pure embed spec builders and thin `discord.Embed` adapter.
-- `poller.py` & `fcfinance.py`: Background Ledger diff tracker polling `CompanyLedger-Server`.
+- `poller.py` & `fcfinance.py`: Background Ledger diff tracker polling `CompanyLedger-Server`. Returning submarines whose voyage completion times fall within 10 minutes (`600` seconds) of the previous unseen submarine are grouped and posted as one combined Discord embed after the last submarine in the group completes.
 - `commands/`: Server URL/API key configuration, connectivity test, query commands, Chest audit, and transaction logging.
 
 ## 2. Server Setup

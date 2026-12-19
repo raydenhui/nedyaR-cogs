@@ -474,21 +474,43 @@ def build_stock_update_embed(
 
 
 def build_submarine_return_alert_embed(
-    slot: SubmarineSlot,
+    slots: SubmarineSlot | Sequence[SubmarineSlot],
     *,
     fc_name: str = "Free Company",
     dashboard_url: Optional[str] = None,
 ) -> EmbedSpec:
+    items = [slots] if isinstance(slots, SubmarineSlot) else list(slots)
+    if not items:
+        raise ValueError("At least one submarine slot is required.")
+
+    if len(items) == 1:
+        slot = items[0]
+        return EmbedSpec(
+            title=f"{fc_name} — Submarine Returned!",
+            description=f"**{slot.slot}: {slot.name}** has returned from route **{slot.route}** and is ready for debrief.",
+            color=COLOR_TEAL,
+            fields=(
+                EmbedFieldSpec("Build", slot.build or "-", True),
+                EmbedFieldSpec("Rank", slot.rank or "-", True),
+                EmbedFieldSpec("Status", "Ready!", True),
+            ),
+            footer="Log return in Web UI or with /fc sub-return",
+            url=dashboard_url,
+        )
+
+    fields: list[EmbedFieldSpec] = []
+    for sub in items:
+        val = f"Route: **{sub.route or '-'}** · Build: `{sub.build or '-'}` · Rank: **{sub.rank or '-'}**"
+        if sub.return_time_unix > 0:
+            val += f" · Completed: <t:{sub.return_time_unix}:t>"
+        fields.append(EmbedFieldSpec(f"{sub.slot}: {sub.name}", val, False))
+
     return EmbedSpec(
-        title=f"{fc_name} — Submarine Returned!",
-        description=f"**{slot.slot}: {slot.name}** has returned from route **{slot.route}** and is ready for debrief.",
+        title=f"{fc_name} — {len(items)} Submarines Returned!",
+        description=f"**{len(items)} submarines** have returned from their voyages and are ready for debrief.",
         color=COLOR_TEAL,
-        fields=(
-            EmbedFieldSpec("Build", slot.build or "-", True),
-            EmbedFieldSpec("Rank", slot.rank or "-", True),
-            EmbedFieldSpec("Status", "Ready!", True),
-        ),
-        footer="Log return in Web UI or with /fc sub-return",
+        fields=tuple(fields),
+        footer="Batched voyages completing within 10 minutes · Log returns in Web UI or /fc sub-return",
         url=dashboard_url,
     )
 

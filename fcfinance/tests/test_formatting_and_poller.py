@@ -1,3 +1,5 @@
+import pytest
+
 from fcfinance.formatting import (
     COLOR_AMBER,
     COLOR_BLUE,
@@ -32,6 +34,7 @@ from fcfinance.models import MemberSummary
 from fcfinance.poller import (
     diff_new_entries,
     diff_new_submissions,
+    diff_returning_submarine_batches,
     diff_returning_submarines,
 )
 
@@ -159,7 +162,31 @@ def test_overview_savings_goal_and_new_embeds():
 
     slot = SubmarineSlot("Sub 1", "Syldra", "110", "S+S+U+C", "OJ", "Ready!", "450,000", "", return_time_unix=100)
     ret_embed = build_submarine_return_alert_embed(slot)
+    assert ret_embed.title == "Free Company — Submarine Returned!"
     assert "Syldra" in ret_embed.description
+    assert ret_embed.footer == "Log return in Web UI or with /fc sub-return"
+
+    slot2 = SubmarineSlot("Sub 2", "Altair", "115", "W+S+U+C", "J", "Ready!", "420,000", "", return_time_unix=340)
+    batch_embed = build_submarine_return_alert_embed(
+        [slot, slot2],
+        fc_name="Seventh Dawn",
+        dashboard_url="https://ledger.example.com",
+    )
+    assert batch_embed.title == "Seventh Dawn — 2 Submarines Returned!"
+    assert "2 submarines" in batch_embed.description
+    assert batch_embed.url == "https://ledger.example.com"
+    assert "10 minutes" in batch_embed.footer
+    assert len(batch_embed.fields) == 2
+    assert batch_embed.fields[0].name == "Sub 1: Syldra"
+    assert "Route: **OJ**" in batch_embed.fields[0].value
+    assert "`S+S+U+C`" in batch_embed.fields[0].value
+    assert "<t:100:t>" in batch_embed.fields[0].value
+    assert batch_embed.fields[1].name == "Sub 2: Altair"
+    assert "Route: **J**" in batch_embed.fields[1].value
+    assert "<t:340:t>" in batch_embed.fields[1].value
+
+    with pytest.raises(ValueError):
+        build_submarine_return_alert_embed([])
 
 
 def test_discord_binding_and_submission_created_embeds():
@@ -233,6 +260,74 @@ def test_poller_diff_returning_submarines_and_submissions():
 
     new_subm, seen_ids2 = diff_new_submissions([p1, p2], seen_ids, initialized=True)
     assert new_subm == [p2] and seen_ids2 == [1, 2]
+
+
+def test_poller_batches_submarines_within_10_minutes_and_waits_for_last():
+    base = 1_700_000_000
+    s1 = SubmarineSlot("Sub 1", "Syldra", "110", "S+S+U+C", "OJ", "Ready!", "0", "", return_time_unix=base)
+    s2 = SubmarineSlot("Sub 2", "Altair", "110", "S+S+U+C", "OJ", "4m", "0", "", return_time_unix=base + 240)
+
+    # First sub finished, second is 4m later -> hold without marking either seen
+    batches, seen = diff_returning_submarine_batches([s2, s1], base + 60, [], initialized=True)
+    assert batches == []
+    assert seen == []
+
+    # After second sub completes -> emit one batch sorted by slot name, mark both seen
+    batches2, seen2 = diff_returning_submarine_batches([s2, s1], base + 240, seen, initialized=True)
+    assert batches2 == [[s1, s2]]
+    assert set(seen2) == {f"Sub 1:{base}", f"Sub 2:{base + 240}"}
+
+    # Subsequent poll emits nothing
+    batches3, seen3 = diff_returning_submarine_batches([s2, s1], base + 300, seen2, initialized=True)
+    assert batches3 == []
+    assert seen3 == seen2
+
+
+def test_poller_batch_window_boundary_600s_vs_601s():
+    base = 1_700_000_000
+    s1 = SubmarineSlot("Sub 1", "Syldra", "110", "S+S+U+C", "OJ", "Ready!", "0", "", return_time_unix=base)
+    s_exact = SubmarineSlot("Sub 2", "Altair", "110", "S+S+U+C", "OJ", "10m", "0", "", return_time_unix=base + 600)
+
+    held, seen = diff_returning_submarine_batches([s1, s_exact], base, [], initialized=True)
+    assert held == [] and seen == []
+    emitted, _ = diff_returning_submarine_batches([s1, s_exact], base + 600, seen, initialized=True)
+    assert emitted == [[s1, s_exact]]
+
+    s_over = SubmarineSlot("Sub 2", "Altair", "110", "S+S+U+C", "OJ", "10m", "0", "", return_time_unix=base + 601)
+    first_only, seen_first = diff_returning_submarine_batches([s1, s_over], base, [], initialized=True)
+    assert first_only == [[s1]]
+    assert seen_first == [f"Sub 1:{base}"]
+
+    second_later, seen_second = diff_returning_submarine_batches([s1, s_over], base + 601, seen_first, initialized=True)
+    assert second_later == [[s_over]]
+    assert seen_second == [f"Sub 1:{base}", f"Sub 2:{base + 601}"]
+
+
+def test_poller_chains_clusters_and_ignores_idle_or_cold_start_upcoming():
+    base = 1_700_000_000
+    s1 = SubmarineSlot("Sub 1", "Alpha", "110", "S+S+U+C", "OJ", "Ready!", "0", "", return_time_unix=base)
+    s2 = SubmarineSlot("Sub 2", "Beta", "110", "S+S+U+C", "OJ", "5m", "0", "", return_time_unix=base + 300)
+    s3 = SubmarineSlot("Sub 3", "Gamma", "110", "S+S+U+C", "OJ", "9m", "0", "", return_time_unix=base + 540)
+    s4 = SubmarineSlot("Sub 4", "Delta", "110", "S+S+U+C", "OJ", "2h", "0", "", return_time_unix=base + 7200)
+    idle = SubmarineSlot("Sub 1", "Idle", "100", "-", "-", "Idle", "0", "", return_time_unix=0)
+
+    # Cold start marks only already-completed subs seen; upcoming subs remain unseen
+    cold_batches, cold_seen = diff_returning_submarine_batches([s1, s2, s3, s4, idle], base, [], initialized=False)
+    assert cold_batches == []
+    assert cold_seen == [f"Sub 1:{base}"]
+
+    # Re-polling after cold start holds s2+s3 (4m apart) until s3 completes, ignoring idle
+    hold_batches, hold_seen = diff_returning_submarine_batches([s2, s3, s4, idle], base + 300, cold_seen, initialized=True)
+    assert hold_batches == []
+    assert hold_seen == cold_seen
+
+    # Full chain from scratch: s1 (0m), s2 (5m), s3 (9m) batch together; s4 (2h) stays separate
+    chain_hold, _ = diff_returning_submarine_batches([s3, s1, s4, s2], base + 300, [], initialized=True)
+    assert chain_hold == []
+    chain_emit, chain_seen = diff_returning_submarine_batches([s3, s1, s4, s2], base + 540, [], initialized=True)
+    assert chain_emit == [[s1, s2, s3]]
+    later_emit, _ = diff_returning_submarine_batches([s3, s1, s4, s2], base + 7200, chain_seen, initialized=True)
+    assert later_emit == [[s4]]
 
 
 def test_pure_fcfinance_modules_have_no_discord_or_redbot_imports():

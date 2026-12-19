@@ -180,7 +180,7 @@ jobs:
         # request that deletes or silently skips tests cannot pass on a smaller suite.
         # Raise the floor when tests are added.
         env:
-          MINIMUM_VALIDATION_TESTS: "138"
+          MINIMUM_VALIDATION_TESTS: "165"
         run: |
           python - <<'EOF'
           import os
