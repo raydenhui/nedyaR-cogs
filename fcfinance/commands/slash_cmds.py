@@ -1,4 +1,4 @@
-"""Discord ``/fc`` application command group (16 subcommands, <= Discord's 25 cap)."""
+"""Discord ``/fc`` application command group (15 subcommands, <= Discord's 25 cap)."""
 
 from __future__ import annotations
 
@@ -225,9 +225,8 @@ class SlashCommands:
         kind="Transaction type",
         amount="Amount in Gil (e.g. 450k, 1.5m)",
         category="Category for income/expense",
-        member="Character name for deposit/withdrawal/loan/repayment",
+        member="Character name for deposit/withdrawal",
         details="Optional notes",
-        no_interest_days="Grace days before overdue interest (loans only)",
     )
     @app_commands.choices(
         kind=[
@@ -235,8 +234,6 @@ class SlashCommands:
             app_commands.Choice(name="Withdrawal", value="withdrawal"),
             app_commands.Choice(name="Income", value="income"),
             app_commands.Choice(name="Expense", value="expense"),
-            app_commands.Choice(name="Loan", value="loan"),
-            app_commands.Choice(name="Repayment", value="repay"),
         ]
     )
     @app_commands.autocomplete(category=_category_autocomplete)
@@ -248,7 +245,6 @@ class SlashCommands:
         category: str = "",
         member: str = "",
         details: str = "",
-        no_interest_days: app_commands.Range[int, 0, 365] = 14,
     ) -> None:
         if not await self.can_log_member(interaction.guild, interaction.user):
             await interaction.response.send_message(
@@ -270,13 +266,13 @@ class SlashCommands:
         await interaction.response.defer()
         try:
             target_member = member.strip()
-            if kind in ("deposit", "withdrawal", "withdraw", "loan", "repay") and not target_member:
+            if kind in ("deposit", "withdrawal", "withdraw") and not target_member:
                 profile = await self.get_bound_profile(interaction.guild, interaction.user)
                 if profile and profile.bound and profile.character_name.strip():
                     target_member = profile.character_name.strip()
                 else:
                     raise ValueError(
-                        "Member name is required for deposit, withdrawal, loan, or repayment (or bind your character via `/fc link`)."
+                        "Member name is required for deposit or withdrawal (or bind your character via `/fc link`)."
                     )
             tx = TransactionInput(
                 kind=kind,
@@ -284,7 +280,6 @@ class SlashCommands:
                 date_str=normalize_date_iso(),
                 member=target_member,
                 category=canonical_cat,
-                no_interest_days=no_interest_days if kind == "loan" else 0,
                 details=details.strip(),
             )
             actor = await self.resolve_actor_name(interaction.guild, interaction.user)
@@ -605,13 +600,9 @@ class SlashCommands:
         else:
             await interaction.followup.send(embed=to_discord_embed(spec))
 
-    @fc_slash.command(name="loans", description="Show active member loans and overdue compound interest")
-    async def slash_loans(self, interaction: discord.Interaction) -> None:
-        await self._send_members_or_loans(interaction)
-
-    @fc_slash.command(name="members", description="Show FC member deposit shares and active loans")
+    @fc_slash.command(name="members", description="Show FC member deposit balances, withdrawals, and shares")
     async def slash_members(self, interaction: discord.Interaction) -> None:
-        await self._send_members_or_loans(interaction)
+        await self._send_members(interaction)
 
     @fc_slash.command(name="link", description="Bind your Discord account to your CompanyLedger-Server profile")
     @app_commands.describe(code="One-time code generated in Web UI -> Account -> Generate Link Code")
@@ -659,7 +650,7 @@ class SlashCommands:
             ephemeral=True,
         )
 
-    @fc_slash.command(name="me", description="Show your linked CompanyLedger character, deposits, loans & proposals")
+    @fc_slash.command(name="me", description="Show your linked CompanyLedger character, balance, and proposals")
     @app_commands.describe(private="Only visible to you (default: True)")
     async def slash_me(
         self, interaction: discord.Interaction, private: bool = True
@@ -690,7 +681,6 @@ class SlashCommands:
         amount="Amount in Gil (e.g. 450k, 1.5m)",
         category="Category for income/expense",
         details="Optional notes",
-        no_interest_days="Grace days before overdue interest (loans only)",
     )
     @app_commands.choices(
         kind=[
@@ -698,8 +688,6 @@ class SlashCommands:
             app_commands.Choice(name="Withdrawal", value="withdrawal"),
             app_commands.Choice(name="Income", value="income"),
             app_commands.Choice(name="Expense", value="expense"),
-            app_commands.Choice(name="Loan", value="loan"),
-            app_commands.Choice(name="Repayment", value="repay"),
         ]
     )
     @app_commands.autocomplete(category=_category_autocomplete)
@@ -710,7 +698,6 @@ class SlashCommands:
         amount: str,
         category: str = "",
         details: str = "",
-        no_interest_days: app_commands.Range[int, 0, 365] = 14,
     ) -> None:
         srv = await self._slash_require_server(interaction)
         if not srv:
@@ -728,7 +715,6 @@ class SlashCommands:
                 amount=parsed_amount,
                 date_str=normalize_date_iso(),
                 category=canonical_cat,
-                no_interest_days=no_interest_days if kind == "loan" else 0,
                 details=details.strip(),
             )
         except ValueError as exc:
@@ -755,15 +741,15 @@ class SlashCommands:
             return
         await interaction.followup.send(embed=to_discord_embed(spec), ephemeral=True)
 
-    async def _send_members_or_loans(self, interaction: discord.Interaction) -> None:
+    async def _send_members(self, interaction: discord.Interaction) -> None:
         srv = await self._slash_require_server(interaction)
         if not srv:
             return
         client, server_url = srv
         await interaction.response.defer()
         try:
-            total, members, active_loans = await client.fetch_members()
-            spec = build_members_embed(total, members, active_loans, dashboard_url=server_url)
+            total, members = await client.fetch_members()
+            spec = build_members_embed(total, members, dashboard_url=server_url)
         except Exception as exc:
             await self._slash_send_error(interaction, exc)
             return

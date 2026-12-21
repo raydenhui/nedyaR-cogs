@@ -10,7 +10,6 @@ from urllib.parse import urlparse
 import aiohttp
 
 from .models import (
-    ActiveLoan,
     AuditResult,
     ChestResourceItem,
     ConsumablesStock,
@@ -154,7 +153,6 @@ class CompanyLedgerServerClient:
             total_assets=format_gil(int(data.get("total_assets_gil") or 0)),
             chest_balance=format_gil(chest_raw),
             member_deposits=format_gil(int(data.get("member_deposits_gil") or 0)),
-            outstanding_loans=format_gil(int(data.get("outstanding_loans_gil") or 0)),
             operating_income=format_gil(int(data.get("operating_income_gil") or 0)),
             operating_expense=format_gil(int(data.get("operating_expense_gil") or 0)),
             net_operating=format_gil(int(data.get("net_operating_gil") or 0), signed=True),
@@ -180,7 +178,7 @@ class CompanyLedgerServerClient:
 
     async def fetch_members(
         self,
-    ) -> tuple[Optional[MemberSummary], list[MemberSummary], list[ActiveLoan]]:
+    ) -> tuple[Optional[MemberSummary], list[MemberSummary]]:
         data = await self._request("GET", "/api/v1/members")
 
         def _to_member(item: dict[str, Any]) -> MemberSummary:
@@ -190,10 +188,6 @@ class CompanyLedgerServerClient:
                 share=f"{float(item.get('share_percent') or 0.0):.1f}%",
                 deposit_count=str(int(item.get("deposit_count") or 0)),
                 last_deposit=str(item.get("last_deposit") or "-"),
-                borrowed=format_gil(int(item.get("borrowed_gil") or 0)),
-                repaid=format_gil(int(item.get("repaid_gil") or 0)),
-                arrears=format_gil(int(item.get("arrears_gil") or 0)),
-                status=str(item.get("status") or "-"),
                 withdrawn=format_gil(int(item.get("total_withdrawn_gil") or 0)),
             )
 
@@ -206,18 +200,7 @@ class CompanyLedgerServerClient:
             if isinstance(item, dict)
         ]
 
-        active_loans = [
-            ActiveLoan(
-                member=str(loan.get("member") or "-"),
-                principal=format_gil(int(loan.get("principal_gil") or 0)),
-                due_date=str(loan.get("due_date") or "-"),
-                overdue_days=str(int(loan.get("overdue_days") or 0)),
-                total_owed=format_gil(int(loan.get("total_owed_gil") or 0)),
-            )
-            for loan in (data.get("active_loans") or [])
-            if isinstance(loan, dict)
-        ]
-        return total, members, active_loans
+        return total, members
 
     async def fetch_submarines(self) -> SubmarineFleetSnapshot:
         data = await self._request("GET", "/api/v1/submarines")
@@ -343,9 +326,7 @@ class CompanyLedgerServerClient:
         self, tx: TransactionInput, *, created_by: str = ""
     ) -> dict[str, Any]:
         kind = tx.kind.lower()
-        if kind == "repay":
-            kind = "repayment"
-        elif kind == "withdraw":
+        if kind == "withdraw":
             kind = "withdrawal"
         payload: dict[str, Any] = {
             "kind": kind,
@@ -353,7 +334,6 @@ class CompanyLedgerServerClient:
             "member_name": tx.member.strip(),
             "amount_gil": tx.amount,
             "tx_date": normalize_date_iso(tx.date_str),
-            "no_interest_days": max(0, tx.no_interest_days),
             "details": tx.details.strip(),
             "source": "discord",
         }
@@ -514,17 +494,6 @@ class CompanyLedgerServerClient:
     def _parse_discord_profile(cls, data: dict[str, Any]) -> DiscordProfileBinding:
         summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
         member = summary.get("member") if isinstance(summary.get("member"), dict) else {}
-        loans = tuple(
-            ActiveLoan(
-                member=str(loan.get("member") or "-"),
-                principal=format_gil(int(loan.get("principal_gil") or 0)),
-                due_date=str(loan.get("due_date") or "-"),
-                overdue_days=str(int(loan.get("overdue_days") or 0)),
-                total_owed=format_gil(int(loan.get("total_owed_gil") or 0)),
-            )
-            for loan in (summary.get("active_loans") or [])
-            if isinstance(loan, dict)
-        )
         recent = tuple(
             cls._to_ledger_entry(item)
             for item in (summary.get("recent_transactions") or [])
@@ -543,12 +512,7 @@ class CompanyLedgerServerClient:
             total_deposit=format_gil(int(member.get("total_deposit_gil") or 0)),
             share=f"{float(member.get('share_percent') or 0.0):.1f}%",
             deposit_count=str(int(member.get("deposit_count") or 0)),
-            borrowed=format_gil(int(member.get("borrowed_gil") or 0)),
-            repaid=format_gil(int(member.get("repaid_gil") or 0)),
-            arrears=format_gil(int(member.get("arrears_gil") or 0)),
-            status=str(member.get("status") or "-"),
             total_withdrawn=format_gil(int(member.get("total_withdrawn_gil") or 0)),
-            active_loans=loans,
             pending_submissions=int(summary.get("pending_submissions") or 0),
             recent_transactions=recent,
         )
@@ -618,9 +582,7 @@ class CompanyLedgerServerClient:
         self, discord_user_id: str, tx: TransactionInput
     ) -> PendingSubmissionItem:
         kind = tx.kind.lower()
-        if kind == "repay":
-            kind = "repayment"
-        elif kind == "withdraw":
+        if kind == "withdraw":
             kind = "withdrawal"
         data = await self._request(
             "POST",
@@ -632,7 +594,6 @@ class CompanyLedgerServerClient:
                 "member_name": tx.member.strip(),
                 "amount_gil": tx.amount,
                 "tx_date": normalize_date_iso(tx.date_str),
-                "no_interest_days": max(0, tx.no_interest_days),
                 "details": tx.details.strip(),
             },
         )

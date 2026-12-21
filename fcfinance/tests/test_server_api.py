@@ -434,11 +434,10 @@ async def test_server_client_reads_and_formats_all_endpoints():
         assert ov_embed.title == "Seventh Dawn — Free Company Treasury"
         assert ov_embed.url == base_url
 
-        total, members, loans = await client.fetch_members()
-        assert total is not None and total.status == "Has Arrears"
+        total, members = await client.fetch_members()
+        assert total is not None and total.total_deposit == "20,000,000"
         assert len(members) == 1 and members[0].share == "25.0%" and members[0].withdrawn == "500,000"
-        assert len(loans) == 1 and loans[0].total_owed == "1,100,000"
-        mem_embed = build_members_embed(total, members, loans, fc_name=fc_name, dashboard_url=base_url)
+        mem_embed = build_members_embed(total, members, fc_name=fc_name, dashboard_url=base_url)
         assert mem_embed.url == base_url
 
         fleet = await client.fetch_submarines()
@@ -589,7 +588,8 @@ def test_slash_group_subcommand_limit():
     from fcfinance.commands.slash_cmds import SlashCommands
 
     assert SlashCommands.fc_slash.name == "fc"
-    assert len(SlashCommands.fc_slash.commands) == 16
+    assert len(SlashCommands.fc_slash.commands) == 15
+    assert "loans" not in {c.name for c in SlashCommands.fc_slash.commands}
     assert len(SlashCommands.fc_slash.commands) <= 25
 
 
@@ -608,6 +608,8 @@ def test_fcfinance_cog_instantiates_and_registers_commands():
     assert "fcfinance status" in prefixed
     assert "fcfinance pending" in prefixed
     assert "fcfinance log withdraw" in prefixed
+    assert "fcfinance log loan" not in prefixed
+    assert "fcfinance log repay" not in prefixed
     assert "fcfinance web" in prefixed
     assert "fcfinance link" in prefixed
     assert "fcfinance unlink" in prefixed
@@ -616,7 +618,7 @@ def test_fcfinance_cog_instantiates_and_registers_commands():
 
     app_cmds = {cmd.name: cmd for cmd in cog.get_app_commands()}
     assert "fc" in app_cmds
-    assert len(app_cmds["fc"].commands) == 16
+    assert len(app_cmds["fc"].commands) == 15
 
 
 @pytest.mark.asyncio
