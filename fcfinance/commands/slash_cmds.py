@@ -212,10 +212,17 @@ class SlashCommands:
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
         kind = str(getattr(interaction.namespace, "kind", "") or "").lower()
-        pool = INCOME_CATEGORIES if kind == "income" else EXPENSE_CATEGORIES if kind == "expense" else tuple(dict.fromkeys(INCOME_CATEGORIES + EXPENSE_CATEGORIES))
+        inc_cats, exp_cats = await self.get_guild_categories(interaction.guild)
+        pool = (
+            inc_cats
+            if kind == "income"
+            else exp_cats
+            if kind == "expense"
+            else tuple(dict.fromkeys(inc_cats + exp_cats))
+        )
         cur = current.strip().lower()
         return [
-            app_commands.Choice(name=c, value=c)
+            app_commands.Choice(name=c[:100], value=c[:100])
             for c in pool
             if not cur or cur in c.lower()
         ][:25]
@@ -258,13 +265,19 @@ class SlashCommands:
 
         try:
             parsed_amount = parse_gil(amount)
-            canonical_cat = normalize_category(category or "Others", kind) if kind in ("income", "expense") else ""
         except ValueError as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
 
         await interaction.response.defer()
         try:
+            canonical_cat = ""
+            if kind in ("income", "expense"):
+                inc_cats, exp_cats = await self.get_guild_categories(interaction.guild)
+                cats = inc_cats if kind == "income" else exp_cats
+                canonical_cat = normalize_category(
+                    category or "Others", kind, valid_categories=cats, allow_custom=True
+                )
             target_member = member.strip()
             if kind in ("deposit", "withdrawal", "withdraw") and not target_member:
                 profile = await self.get_bound_profile(interaction.guild, interaction.user)
@@ -705,28 +718,34 @@ class SlashCommands:
         client, server_url = srv
         try:
             parsed_amount = parse_gil(amount)
-            canonical_cat = (
-                normalize_category(category or "Others", kind)
-                if kind in ("income", "expense")
-                else ""
-            )
-            tx = TransactionInput(
-                kind=kind,
-                amount=parsed_amount,
-                date_str=normalize_date_iso(),
-                category=canonical_cat,
-                details=details.strip(),
-            )
+            date_iso = normalize_date_iso()
         except ValueError as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
 
         await interaction.response.defer(ephemeral=True)
         try:
+            canonical_cat = ""
+            if kind in ("income", "expense"):
+                inc_cats, exp_cats = await self.get_guild_categories(interaction.guild)
+                cats = inc_cats if kind == "income" else exp_cats
+                canonical_cat = normalize_category(
+                    category or "Others", kind, valid_categories=cats, allow_custom=True
+                )
+            tx = TransactionInput(
+                kind=kind,
+                amount=parsed_amount,
+                date_str=date_iso,
+                category=canonical_cat,
+                details=details.strip(),
+            )
             saved = await client.create_discord_submission(
                 str(interaction.user.id), tx
             )
             spec = build_submission_created_embed(saved, dashboard_url=server_url)
+        except ValueError as exc:
+            await interaction.followup.send(str(exc), ephemeral=True)
+            return
         except ServerApiError as exc:
             if exc.status_code == 404:
                 await interaction.followup.send(

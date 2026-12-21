@@ -61,33 +61,67 @@ def build_overview_embed(
     fc_name: str = "Free Company",
     dashboard_url: Optional[str] = None,
 ) -> EmbedSpec:
-    fields: list[EmbedFieldSpec] = [
-        EmbedFieldSpec("Total Assets", f"{overview.total_assets} Gil", True),
-        EmbedFieldSpec("Net Chest Balance", f"{overview.chest_balance} Gil", True),
-        EmbedFieldSpec("Member Deposits", f"{overview.member_deposits} Gil", True),
-        EmbedFieldSpec("Operating Income", f"{overview.operating_income} Gil", True),
-        EmbedFieldSpec("Operating Expense", f"{overview.operating_expense} Gil", True),
-        EmbedFieldSpec("Net Operating", f"{overview.net_operating} Gil", True),
-        EmbedFieldSpec("Housing & Sub Net", f"{overview.housing_sub_net} Gil", True),
-    ]
+    fields: list[EmbedFieldSpec] = []
 
-    if overview.audit_date or overview.actual_chest:
-        audit_lines = []
-        if overview.audit_date:
-            audit_lines.append(f"**Date:** {overview.audit_date}")
-        if overview.audited_by:
-            audit_lines.append(f"**By:** {overview.audited_by}")
-        if overview.actual_chest:
-            audit_lines.append(f"**Actual:** {overview.actual_chest} Gil")
-        if overview.audit_variance:
-            audit_lines.append(f"**Variance:** {overview.audit_variance}")
-        if overview.audit_status:
-            audit_lines.append(f"**Status:** {overview.audit_status}")
+    if overview.redacted:
         fields.append(
-            EmbedFieldSpec("Latest Chest Audit", " · ".join(audit_lines), False)
+            EmbedFieldSpec(
+                "Privacy",
+                "Balances are restricted to FC officers.",
+                False,
+            )
+        )
+    else:
+        member_label = (
+            "Member Deposits" if overview.member_banking_enabled else "Member Donations"
+        )
+        fields.extend(
+            [
+                EmbedFieldSpec("Total Assets", f"{overview.total_assets} Gil", True),
+                EmbedFieldSpec("Net Chest Balance", f"{overview.chest_balance} Gil", True),
+                EmbedFieldSpec(member_label, f"{overview.member_deposits} Gil", True),
+                EmbedFieldSpec("Operating Income", f"{overview.operating_income} Gil", True),
+                EmbedFieldSpec("Operating Expense", f"{overview.operating_expense} Gil", True),
+                EmbedFieldSpec("Net Operating", f"{overview.net_operating} Gil", True),
+                EmbedFieldSpec("Housing & Sub Net", f"{overview.housing_sub_net} Gil", True),
+            ]
         )
 
-    if overview.savings_goal_gil > 0:
+        if overview.audit_date or overview.actual_chest:
+            audit_lines = []
+            if overview.audit_date:
+                audit_lines.append(f"**Date:** {overview.audit_date}")
+            if overview.audited_by:
+                audit_lines.append(f"**By:** {overview.audited_by}")
+            if overview.actual_chest:
+                audit_lines.append(f"**Actual:** {overview.actual_chest} Gil")
+            if overview.audit_variance:
+                audit_lines.append(f"**Variance:** {overview.audit_variance}")
+            if overview.audit_status:
+                audit_lines.append(f"**Status:** {overview.audit_status}")
+            fields.append(
+                EmbedFieldSpec("Latest Chest Audit", " · ".join(audit_lines), False)
+            )
+
+    if overview.budget_funds:
+        for fund in overview.budget_funds[:4]:
+            pct = float(fund.progress_percent or 0.0)
+            if pct <= 0.0 and not overview.redacted and fund.target_gil > 0:
+                pct = (fund.current_gil / fund.target_gil) * 100.0
+            pct = max(0.0, min(100.0, pct))
+            filled = int(round(pct / 10.0))
+            bar = "█" * filled + "░" * (10 - filled)
+            if overview.redacted:
+                value = f"`{bar}` **{pct:.1f}%**"
+            elif fund.target_gil > 0:
+                value = (
+                    f"`{bar}` **{pct:.1f}%** · "
+                    f"{format_gil(fund.current_gil)} / {format_gil(fund.target_gil)} Gil"
+                )
+            else:
+                value = f"{format_gil(fund.current_gil)} Gil"
+            fields.append(EmbedFieldSpec(f"Goal: {fund.name}", value, False))
+    elif not overview.redacted and overview.savings_goal_gil > 0:
         pct = max(0.0, min(100.0, (overview.chest_balance_raw / overview.savings_goal_gil) * 100.0))
         filled = int(round(pct / 10.0))
         bar = "█" * filled + "░" * (10 - filled)
@@ -100,7 +134,7 @@ def build_overview_embed(
             )
         )
 
-    if overview.pending_submissions > 0:
+    if not overview.redacted and overview.pending_submissions > 0:
         fields.append(
             EmbedFieldSpec(
                 "Pending Submissions",
@@ -125,29 +159,38 @@ def build_members_embed(
     *,
     fc_name: str = "Free Company",
     dashboard_url: Optional[str] = None,
+    banking_enabled: bool = True,
+    shares_enabled: bool = True,
 ) -> EmbedSpec:
     fields: list[EmbedFieldSpec] = []
 
     if members:
         lines = []
         for m in members:
-            line = (
-                f"**{m.name}** — {m.total_deposit} Gil ({m.share}, {m.deposit_count}x)"
-            )
-            if m.withdrawn not in ("0", "", "-"):
+            if shares_enabled:
+                line = f"**{m.name}** — {m.total_deposit} Gil ({m.share}, {m.deposit_count}x)"
+            else:
+                line = f"**{m.name}** — {m.total_deposit} Gil ({m.deposit_count}x)"
+            if banking_enabled and m.withdrawn not in ("0", "", "-"):
                 line += f" · Withdrawn: {m.withdrawn}"
             lines.append(line)
         fields.append(EmbedFieldSpec("Member Contributions", "\n".join(lines)[:1024], False))
 
     if total:
-        summary = f"Net Deposits: **{total.total_deposit} Gil** ({total.deposit_count}x)"
-        if total.withdrawn not in ("0", "", "-"):
+        label = "Net Deposits" if banking_enabled else "Total Donations"
+        summary = f"{label}: **{total.total_deposit} Gil** ({total.deposit_count}x)"
+        if banking_enabled and total.withdrawn not in ("0", "", "-"):
             summary += f" · Withdrawn: **{total.withdrawn} Gil**"
         fields.append(EmbedFieldSpec("Summary Totals", summary, False))
 
+    description = (
+        "Auto-synced member deposits, withdrawals, and shares."
+        if banking_enabled
+        else "Auto-synced member donations."
+    )
     return EmbedSpec(
         title=f"{fc_name} — Members",
-        description="Auto-synced member deposits, withdrawals, and shares.",
+        description=description,
         color=COLOR_GREEN,
         fields=tuple(fields),
         footer="Synced from CompanyLedger-Server",

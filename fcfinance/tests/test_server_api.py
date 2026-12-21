@@ -637,6 +637,9 @@ async def test_bound_officer_authorization_and_actor_resolution():
         async def server_api_key(self):
             return "cl_bot_secret"
 
+        async def fc_id(self):
+            return ""
+
         async def log_role_id(self):
             return None
 
@@ -671,4 +674,103 @@ async def test_bound_officer_authorization_and_actor_resolution():
         assert (guild.id, officer_user.id) not in cog._profile_cache
     finally:
         await cog.cog_unload()
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_multifc_header_categories_fcs_and_overview_presets():
+    from aiohttp import web
+
+    seen_headers: list[str] = []
+
+    async def handle_overview(request: web.Request) -> web.Response:
+        seen_headers.append(request.headers.get("X-FC-ID", ""))
+        return web.json_response(
+            {
+                "fc_name": "Alt FC",
+                "total_records": 4,
+                "last_transaction_date": "2026-12-01",
+                "total_assets_gil": 12_000_000,
+                "chest_balance_gil": 12_000_000,
+                "member_deposits_gil": 3_000_000,
+                "operating_income_gil": 10_000_000,
+                "operating_expense_gil": 1_000_000,
+                "net_operating_gil": 9_000_000,
+                "housing_sub_net_gil": 6_000_000,
+                "reconciliation_ok": True,
+                "preset": "simple_treasury",
+                "privacy_mode": "open",
+                "redacted": False,
+                "modules": {"member_banking": False, "member_shares": False},
+                "budget_funds": [
+                    {
+                        "name": "Plot Fund",
+                        "target_gil": 24_000_000,
+                        "current_gil": 12_000_000,
+                        "progress_percent": 50.0,
+                        "mode": "net_balance",
+                    }
+                ],
+            }
+        )
+
+    async def handle_categories(request: web.Request) -> web.Response:
+        seen_headers.append(request.headers.get("X-FC-ID", ""))
+        return web.json_response(
+            {
+                "items": [
+                    {"id": 1, "kind": "income", "name": "Submarines / Workshop", "is_archived": False},
+                    {"id": 2, "kind": "income", "name": "Old Income", "is_archived": True},
+                    {"id": 3, "kind": "expense", "name": "Events", "is_archived": False},
+                ]
+            }
+        )
+
+    async def handle_fcs(request: web.Request) -> web.Response:
+        seen_headers.append(request.headers.get("X-FC-ID", ""))
+        return web.json_response(
+            {
+                "items": [
+                    {"id": 1, "slug": "main", "fc_name": "Main FC", "world": "Gilgamesh", "preset": "coop_bank"},
+                    {"id": 2, "slug": "alt", "fc_name": "Alt FC", "world": "Mateus", "preset": "simple_treasury"},
+                ]
+            }
+        )
+
+    app = web.Application()
+    app.router.add_get("/api/v1/overview", handle_overview)
+    app.router.add_get("/api/v1/categories", handle_categories)
+    app.router.add_get("/api/v1/fcs", handle_fcs)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    base_url = f"http://127.0.0.1:{port}"
+
+    client_fc = CompanyLedgerServerClient(base_url, "cl_key", fc_id="alt")
+    client_default = CompanyLedgerServerClient(base_url, "cl_key")
+    try:
+        ov, fc_name = await client_fc.fetch_overview()
+        assert fc_name == "Alt FC"
+        assert ov.preset == "simple_treasury"
+        assert ov.member_banking_enabled is False
+        assert ov.member_shares_enabled is False
+        assert len(ov.budget_funds) == 1
+        assert ov.budget_funds[0].name == "Plot Fund"
+        assert ov.budget_funds[0].progress_percent == 50.0
+
+        inc, exp = await client_fc.fetch_categories()
+        assert inc == ["Submarines / Workshop"]
+        assert exp == ["Events"]
+
+        fcs = await client_fc.fetch_fcs()
+        assert len(fcs) == 2
+        assert fcs[1]["slug"] == "alt"
+
+        await client_default.fetch_overview()
+        assert seen_headers == ["alt", "alt", "alt", ""]
+    finally:
+        await client_fc.close()
+        await client_default.close()
         await runner.cleanup()

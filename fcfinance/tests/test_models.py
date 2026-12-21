@@ -117,3 +117,14 @@ def test_format_return_countdown_rollover():
     assert format_return_countdown(now + 3599, now) == "1h 00m"
     assert format_return_countdown(now + 7190, now) == "2h 00m"
     assert format_return_countdown(now + 90_000, now) == "1d 01h"
+
+
+def test_normalize_category_custom_and_server_list():
+    server_exp = ("Events", "FC Actions / Buffs", "Others")
+    assert normalize_category("events", "expense", valid_categories=server_exp) == "Events"
+    assert normalize_category("buffs", "expense", valid_categories=server_exp) == "FC Actions / Buffs"
+    assert normalize_category("Raid Supplies", "expense", valid_categories=server_exp, allow_custom=True) == "Raid Supplies"
+    assert normalize_category("mrm", "expense", valid_categories=server_exp) == "Consumables Buying"
+    with pytest.raises(ValueError):
+        normalize_category("Raid Supplies", "expense", valid_categories=server_exp, allow_custom=False)
+    assert normalize_category("sales", "income", allow_custom=True) == "Sales"

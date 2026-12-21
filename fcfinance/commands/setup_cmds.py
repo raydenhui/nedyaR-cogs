@@ -93,8 +93,54 @@ class SetupCommands(MixinMeta):
         guild_conf = self.config.guild(ctx.guild)
         await guild_conf.server_url.set(None)
         await guild_conf.server_api_key.set(None)
+        await guild_conf.fc_id.set("")
         await self.reset_guild_server_client(ctx.guild.id)
         await ctx.send("Cleared CompanyLedger-Server settings.")
+
+    @fc_config.command(name="fc")
+    async def fc_config_fc(self, ctx: commands.Context, fc_id_or_slug: str = ""):
+        """Set or list the Free Company workspace (ID or slug) for this Discord server.
+
+        Pass `clear`, `none`, or `default` to revert to the server default workspace.
+        """
+        guild_conf = self.config.guild(ctx.guild)
+        raw = fc_id_or_slug.strip()
+        if not raw:
+            current = str((await guild_conf.fc_id()) or "").strip() or "(default)"
+            lines = [f"Active FC workspace: **{current}**"]
+            client, _ = await self.get_guild_server_client(ctx.guild)
+            if client and client.is_configured:
+                with contextlib.suppress(ServerApiError, ServerNotConfiguredError, aiohttp.ClientError, asyncio.TimeoutError):
+                    fcs = await client.fetch_fcs()
+                    if fcs:
+                        lines.append("Available workspaces:")
+                        for fc in fcs:
+                            fc_id = fc.get("id", "?")
+                            slug = fc.get("slug") or ""
+                            name = fc.get("fc_name") or "Free Company"
+                            world = fc.get("world") or ""
+                            preset = fc.get("preset") or ""
+                            tag = f"`{slug}`" if slug else f"`{fc_id}`"
+                            meta = " · ".join(p for p in (world, preset) if p)
+                            suffix = f" ({meta})" if meta else ""
+                            lines.append(f"- {tag} (id `{fc_id}`): **{name}**{suffix}")
+            lines.append("Use `[p]fcfinance config fc <id_or_slug>` or `[p]fcfinance config fc default`.")
+            await ctx.send("\n".join(lines))
+            return
+
+        if raw.lower() in ("clear", "none", "default"):
+            await guild_conf.fc_id.set("")
+            await guild_conf.seen_keys.set([])
+            await guild_conf.poller_initialized.set(False)
+            await self.reset_guild_server_client(ctx.guild.id)
+            await ctx.send("FC workspace reset to server default.")
+            return
+
+        await guild_conf.fc_id.set(raw)
+        await guild_conf.seen_keys.set([])
+        await guild_conf.poller_initialized.set(False)
+        await self.reset_guild_server_client(ctx.guild.id)
+        await ctx.send(f"FC workspace set to **`{raw}`**. Poller baseline will refresh on next poll.")
 
     @fc_config.command(name="channel")
     async def fc_config_channel(
@@ -172,6 +218,7 @@ class SetupCommands(MixinMeta):
         guild_conf = self.config.guild(ctx.guild)
         server_url = await guild_conf.server_url()
         has_server_key = bool(await guild_conf.server_api_key())
+        fc_id = str((await guild_conf.fc_id()) or "").strip()
         channel_id = await guild_conf.channel_id()
         poll_minutes = await guild_conf.poll_interval_minutes()
         log_role_id = await guild_conf.log_role_id()
@@ -189,6 +236,11 @@ class SetupCommands(MixinMeta):
             if server_url
             else "Not set",
             inline=False,
+        )
+        embed.add_field(
+            name="FC Workspace",
+            value=fc_id or "Default",
+            inline=True,
         )
         embed.add_field(
             name="Alert Channel",

@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, Sequence
 
 INCOME_CATEGORIES = (
     "Submarine / Workshop",
@@ -41,9 +41,36 @@ CATEGORY_ALIASES = {
     "fund": "Member Continuing Fund",
     "memberfund": "Member Continuing Fund",
     "continuing": "Member Continuing Fund",
+    "event": "Events",
+    "events": "Events",
+    "buff": "FC Actions / Buffs",
+    "buffs": "FC Actions / Buffs",
+    "fcaction": "FC Actions / Buffs",
+    "fcactions": "FC Actions / Buffs",
+    "donation": "Donations",
+    "donations": "Donations",
+    "sale": "Sales",
+    "sales": "Sales",
     "other": "Others",
     "others": "Others",
 }
+
+
+@dataclass(frozen=True)
+class BudgetFundSummary:
+    name: str
+    target_gil: int = 0
+    current_gil: int = 0
+    progress_percent: float = 0.0
+    mode: str = "net_balance"
+
+
+@dataclass(frozen=True)
+class ServerCategory:
+    id: int
+    kind: str
+    name: str
+    is_workshop_metric: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,6 +95,12 @@ class OverviewSnapshot:
     savings_goal_gil: int = 0
     chest_balance_raw: int = 0
     pending_submissions: int = 0
+    preset: str = ""
+    privacy_mode: str = "open"
+    redacted: bool = False
+    member_banking_enabled: bool = True
+    member_shares_enabled: bool = True
+    budget_funds: tuple[BudgetFundSummary, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -249,21 +282,37 @@ def format_gil(amount: int, signed: bool = False) -> str:
     return f"{amount:,d}"
 
 
-def normalize_category(raw: str, tx_kind: str) -> str:
+def normalize_category(
+    raw: str,
+    tx_kind: str,
+    *,
+    valid_categories: Optional[Sequence[str]] = None,
+    allow_custom: bool = False,
+) -> str:
     """Resolve category aliases to canonical transaction categories."""
     cleaned = raw.strip()
     if not cleaned:
         raise ValueError("Category cannot be empty.")
 
-    valid = INCOME_CATEGORIES if tx_kind == "income" else EXPENSE_CATEGORIES
+    defaults = INCOME_CATEGORIES if tx_kind == "income" else EXPENSE_CATEGORIES
+    valid = tuple(valid_categories) if valid_categories else defaults
     for option in valid:
         if cleaned.lower() == option.lower():
             return option
 
     key = re.sub(r"[^a-z]", "", cleaned.lower())
     mapped = CATEGORY_ALIASES.get(key)
-    if mapped and mapped in valid:
-        return mapped
+    if mapped:
+        for option in valid:
+            if option.lower() == mapped.lower():
+                return option
+        if valid_categories is not None and mapped in defaults:
+            return mapped
+        if valid_categories is None and mapped in defaults:
+            return mapped
+
+    if allow_custom:
+        return mapped if mapped else cleaned[:80]
 
     choices = ", ".join(valid)
     raise ValueError(f"Unknown category {raw!r}. Valid options: {choices}")

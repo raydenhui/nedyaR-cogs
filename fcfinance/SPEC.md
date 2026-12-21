@@ -32,7 +32,8 @@ Multi-word FFXIV names (for example `"Tataru Taru"`) must be quoted when passed 
 | --- | --- | --- |
 | `[p]fcfinance setup test` | Admin | Verify CompanyLedger-Server health, API key auth, and overview access |
 | `[p]fcfinance config server <url> [api_key]` | Admin | Set CompanyLedger-Server URL & API key (deletes key message in guilds) |
-| `[p]fcfinance config clearserver` | Admin | Clear saved server URL and API key |
+| `[p]fcfinance config fc [id_or_slug\|default]` | Admin | View, list, set, or reset the Free Company workspace (`X-FC-ID`) |
+| `[p]fcfinance config clearserver` | Admin | Clear saved server URL, API key, and FC workspace |
 | `[p]fcfinance config channel [#ch]` | Admin | Set or clear Ledger notification channel |
 | `[p]fcfinance config poll [min\|off]` | Admin | Configure polling interval (1–60 minutes) or disable |
 | `[p]fcfinance config logrole [@role]` | Admin | Grant logger permissions to a role (omit for admin-only) |
