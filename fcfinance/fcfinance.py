@@ -19,7 +19,11 @@ from .formatting import (
     build_pending_submission_alert_embed,
     build_submarine_return_alert_embed,
 )
-from .models import DiscordProfileBinding
+from .models import (
+    EXPENSE_CATEGORIES,
+    INCOME_CATEGORIES,
+    DiscordProfileBinding,
+)
 from .poller import (
     diff_new_entries,
     diff_new_submissions,
@@ -29,10 +33,12 @@ from .server_api import CompanyLedgerServerClient
 
 log = logging.getLogger("red.nedyar.fcfinance")
 PROFILE_CACHE_TTL = 30.0
+CATEGORIES_CACHE_TTL = 60.0
 
 DEFAULT_GUILD = {
     "server_url": None,
     "server_api_key": None,
+    "fc_id": "",
     "channel_id": None,
     "poll_interval_minutes": 0,
     "log_role_id": None,
@@ -56,9 +62,14 @@ class FCFinance(
             self, identifier=9428175304, force_registration=True
         )
         self.config.register_guild(**DEFAULT_GUILD)
-        self._server_clients: dict[int, tuple[str, str, CompanyLedgerServerClient]] = {}
+        self._server_clients: dict[
+            int, tuple[str, str, str, CompanyLedgerServerClient]
+        ] = {}
         self._profile_cache: dict[
             tuple[int, int], tuple[float, Optional[DiscordProfileBinding]]
+        ] = {}
+        self._categories_cache: dict[
+            int, tuple[float, tuple[tuple[str, ...], tuple[str, ...]]]
         ] = {}
         self._last_poll_at: dict[int, float] = {}
 
@@ -69,10 +80,11 @@ class FCFinance(
     async def cog_unload(self) -> None:
         if self._poll_loop.is_running():
             self._poll_loop.cancel()
-        for _, _, client in list(self._server_clients.values()):
+        for _, _, _, client in list(self._server_clients.values()):
             await client.close()
         self._server_clients.clear()
         self._profile_cache.clear()
+        self._categories_cache.clear()
 
     async def get_guild_server_client(
         self, guild: Optional[discord.Guild]
@@ -82,24 +94,51 @@ class FCFinance(
         conf = self.config.guild(guild)
         url = await conf.server_url()
         key = await conf.server_api_key()
+        fc_id = str((await conf.fc_id()) or "").strip()
         if not url:
             return None, None
 
         cached = self._server_clients.get(guild.id)
-        if cached and cached[0] == url and cached[1] == (key or ""):
-            return cached[2], url
+        if cached and cached[0] == url and cached[1] == (key or "") and cached[2] == fc_id:
+            return cached[3], url
         if cached:
-            await cached[2].close()
-        client = CompanyLedgerServerClient(url, key)
-        self._server_clients[guild.id] = (url, key or "", client)
+            await cached[3].close()
+        client = CompanyLedgerServerClient(url, key, fc_id=fc_id or None)
+        self._server_clients[guild.id] = (url, key or "", fc_id, client)
         return client, url
 
     async def reset_guild_server_client(self, guild_id: int) -> None:
         cached = self._server_clients.pop(guild_id, None)
         if cached:
-            await cached[2].close()
+            await cached[3].close()
         for key in [k for k in self._profile_cache if k[0] == guild_id]:
             self._profile_cache.pop(key, None)
+        self._categories_cache.pop(guild_id, None)
+
+    async def get_guild_categories(
+        self, guild: Optional[discord.Guild]
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        fallback = (INCOME_CATEGORIES, EXPENSE_CATEGORIES)
+        if guild is None:
+            return fallback
+        now = time.monotonic()
+        cached = self._categories_cache.get(guild.id)
+        if cached and (now - cached[0]) < CATEGORIES_CACHE_TTL:
+            return cached[1]
+        client, _ = await self.get_guild_server_client(guild)
+        if not client or not client.is_configured:
+            return fallback
+        try:
+            inc, exp = await client.fetch_categories()
+        except Exception as exc:
+            log.debug("Category lookup failed for guild %s: %s", guild.id, exc)
+            return fallback
+        result = (
+            tuple(inc) if inc else INCOME_CATEGORIES,
+            tuple(exp) if exp else EXPENSE_CATEGORIES,
+        )
+        self._categories_cache[guild.id] = (now, result)
+        return result
 
     def invalidate_bound_profile(self, guild_id: int, user_id: int) -> None:
         self._profile_cache.pop((int(guild_id), int(user_id)), None)

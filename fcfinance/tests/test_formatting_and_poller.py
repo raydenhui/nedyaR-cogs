@@ -339,3 +339,76 @@ def test_pure_fcfinance_modules_have_no_discord_or_redbot_imports():
             elif isinstance(node, ast.ImportFrom) and node.module:
                 top = node.module.split(".", 1)[0]
                 assert top not in ("discord", "redbot"), f"{name} imports {node.module}"
+
+
+def test_overview_embed_presets_funds_and_redacted():
+    from fcfinance.models import BudgetFundSummary, OverviewSnapshot
+
+    base = OverviewSnapshot(
+        metadata="Last Transaction: 2026-12-01 · Total Records: 5 · Currency: Gil",
+        total_assets="10,000,000",
+        chest_balance="10,000,000",
+        member_deposits="4,000,000",
+        operating_income="7,000,000",
+        operating_expense="1,000,000",
+        net_operating="+6,000,000",
+        housing_sub_net="5,000,000",
+        reconciliation_summary="Reconciled",
+        member_banking_enabled=False,
+        budget_funds=(
+            BudgetFundSummary(
+                name="Medium Plot Fund",
+                target_gil=20_000_000,
+                current_gil=10_000_000,
+                progress_percent=50.0,
+            ),
+        ),
+    )
+    spec = build_overview_embed(base, fc_name="Test FC")
+    field_map = {f.name: f.value for f in spec.fields}
+    assert "Member Donations" in field_map
+    assert "Member Deposits" not in field_map
+    assert "Goal: Medium Plot Fund" in field_map
+    assert "50.0%" in field_map["Goal: Medium Plot Fund"]
+    assert "10,000,000 / 20,000,000 Gil" in field_map["Goal: Medium Plot Fund"]
+
+    redacted = OverviewSnapshot(
+        metadata="Last Transaction: -",
+        total_assets="0",
+        chest_balance="0",
+        member_deposits="0",
+        operating_income="0",
+        operating_expense="0",
+        net_operating="0",
+        housing_sub_net="0",
+        reconciliation_summary="",
+        privacy_mode="officers_only",
+        redacted=True,
+        budget_funds=(
+            BudgetFundSummary(
+                name="Housing Fund",
+                target_gil=50_000_000,
+                current_gil=0,
+                progress_percent=42.5,
+            ),
+        ),
+    )
+    red_spec = build_overview_embed(redacted, fc_name="Private FC")
+    red_map = {f.name: f.value for f in red_spec.fields}
+    assert "Privacy" in red_map
+    assert "Total Assets" not in red_map
+    assert "42.5%" in red_map["Goal: Housing Fund"]
+    assert "50,000,000" not in red_map["Goal: Housing Fund"]
+
+
+def test_members_embed_respects_banking_and_share_flags():
+    total = MemberSummary("TOTAL", "5,000,000", "100.0%", "3", "2026-12-01", withdrawn="1,000,000")
+    members = [MemberSummary("Member A", "5,000,000", "100.0%", "3", "2026-12-01", withdrawn="1,000,000")]
+
+    spec = build_members_embed(total, members, banking_enabled=False, shares_enabled=False)
+    field_map = {f.name: f.value for f in spec.fields}
+    assert "Total Donations" in field_map["Summary Totals"]
+    assert "Withdrawn" not in field_map["Summary Totals"]
+    assert "Withdrawn" not in field_map["Member Contributions"]
+    assert "100.0%" not in field_map["Member Contributions"]
+    assert "donations" in spec.description.lower()

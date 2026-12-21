@@ -11,6 +11,7 @@ import aiohttp
 
 from .models import (
     AuditResult,
+    BudgetFundSummary,
     ChestResourceItem,
     ConsumablesStock,
     DiscordProfileBinding,
@@ -63,9 +64,12 @@ class CompanyLedgerServerClient:
         server_url: Optional[str],
         api_key: Optional[str],
         timeout_seconds: int = 20,
+        *,
+        fc_id: Optional[str] = None,
     ):
         self._base_url = server_url.strip().rstrip("/") if server_url else ""
         self._api_key = api_key.strip() if api_key else ""
+        self._fc_id = (fc_id or "").strip()
         self._timeout = aiohttp.ClientTimeout(total=timeout_seconds)
         self._session: Optional[aiohttp.ClientSession] = None
         self._session_lock = asyncio.Lock()
@@ -73,6 +77,10 @@ class CompanyLedgerServerClient:
     @property
     def base_url(self) -> str:
         return self._base_url
+
+    @property
+    def fc_id(self) -> str:
+        return self._fc_id
 
     @property
     def is_configured(self) -> bool:
@@ -108,6 +116,8 @@ class CompanyLedgerServerClient:
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
+        if self._fc_id:
+            headers["X-FC-ID"] = self._fc_id
 
         async with session.request(
             method, url, headers=headers, timeout=self._timeout, **kwargs
@@ -148,6 +158,20 @@ class CompanyLedgerServerClient:
 
         recon_ok = bool(data.get("reconciliation_ok", True))
         chest_raw = int(data.get("chest_balance_gil") or 0)
+        modules = data.get("modules") if isinstance(data.get("modules"), dict) else {}
+        member_banking_enabled = bool(modules.get("member_banking", True))
+        member_shares_enabled = bool(modules.get("member_shares", True))
+        budget_funds = tuple(
+            BudgetFundSummary(
+                name=str(f.get("name") or "Fund"),
+                target_gil=int(f.get("target_gil") or 0),
+                current_gil=int(f.get("current_gil") or 0),
+                progress_percent=float(f.get("progress_percent") or 0.0),
+                mode=str(f.get("mode") or "net_balance"),
+            )
+            for f in (data.get("budget_funds") or [])
+            if isinstance(f, dict)
+        )
         snap = OverviewSnapshot(
             metadata=metadata,
             total_assets=format_gil(int(data.get("total_assets_gil") or 0)),
@@ -173,8 +197,35 @@ class CompanyLedgerServerClient:
             savings_goal_gil=int(data.get("savings_goal_gil") or 0),
             chest_balance_raw=chest_raw,
             pending_submissions=int(data.get("pending_submissions_count") or 0),
+            preset=str(data.get("preset") or ""),
+            privacy_mode=str(data.get("privacy_mode") or "open"),
+            redacted=bool(data.get("redacted", False)),
+            member_banking_enabled=member_banking_enabled,
+            member_shares_enabled=member_shares_enabled,
+            budget_funds=budget_funds,
         )
         return snap, fc_name
+
+    async def fetch_categories(self) -> tuple[list[str], list[str]]:
+        data = await self._request("GET", "/api/v1/categories")
+        income: list[str] = []
+        expense: list[str] = []
+        for item in data.get("items") or []:
+            if not isinstance(item, dict) or item.get("is_archived"):
+                continue
+            name = str(item.get("name") or "").strip()
+            kind = str(item.get("kind") or "").strip().lower()
+            if not name:
+                continue
+            if kind == "income":
+                income.append(name)
+            elif kind == "expense":
+                expense.append(name)
+        return income, expense
+
+    async def fetch_fcs(self) -> list[dict[str, Any]]:
+        data = await self._request("GET", "/api/v1/fcs")
+        return [item for item in (data.get("items") or []) if isinstance(item, dict)]
 
     async def fetch_members(
         self,

@@ -63,3 +63,9 @@ class MixinMeta(ABC):
         self, guild: Optional[discord.Guild], user
     ) -> str:
         raise NotImplementedError
+
+    @abstractmethod
+    async def get_guild_categories(
+        self, guild: Optional[discord.Guild]
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        raise NotImplementedError
