@@ -52,7 +52,6 @@ class OverviewSnapshot:
     total_assets: str
     chest_balance: str
     member_deposits: str
-    outstanding_loans: str
     operating_income: str
     operating_expense: str
     net_operating: str
@@ -78,20 +77,7 @@ class MemberSummary:
     share: str
     deposit_count: str
     last_deposit: str
-    borrowed: str
-    repaid: str
-    arrears: str
-    status: str
     withdrawn: str = "0"
-
-
-@dataclass(frozen=True)
-class ActiveLoan:
-    member: str
-    principal: str
-    due_date: str
-    overdue_days: str
-    total_owed: str
 
 
 @dataclass(frozen=True)
@@ -188,12 +174,11 @@ class AuditResult:
 
 @dataclass(frozen=True)
 class TransactionInput:
-    kind: str  # "deposit" | "withdrawal" | "income" | "expense" | "loan" | "repay"
+    kind: str  # "deposit" | "withdrawal" | "income" | "expense"
     amount: int
     date_str: str
     member: str = ""
     category: str = ""
-    no_interest_days: int = 0
     details: str = ""
 
 
@@ -211,12 +196,7 @@ class DiscordProfileBinding:
     total_deposit: str = "0"
     share: str = "0.0%"
     deposit_count: str = "0"
-    borrowed: str = "0"
-    repaid: str = "0"
-    arrears: str = "0"
-    status: str = "-"
     total_withdrawn: str = "0"
-    active_loans: tuple[ActiveLoan, ...] = ()
     pending_submissions: int = 0
     recent_transactions: tuple[LedgerEntry, ...] = ()
 
@@ -302,42 +282,26 @@ def normalize_date_iso(value: Optional[str] = None, now: Optional[datetime] = No
     return dt.strftime("%Y-%m-%d")
 
 
-def parse_loan_tail(tail: str, default_days: int = 0) -> tuple[int, str]:
-    """Parse optional integer no-interest days followed by details text for loan logs."""
-    cleaned = tail.strip()
-    if not cleaned:
-        return default_days, ""
-    parts = cleaned.split(maxsplit=1)
-    if parts[0].isdigit():
-        days = int(parts[0])
-        rest = parts[1].strip() if len(parts) > 1 else ""
-        return days, rest
-    return default_days, cleaned
-
-
-def parse_submit_tail(kind: str, tail: str) -> tuple[str, int, str]:
-    """Parse prefix `[p]fcf submit` tail into `(category, no_interest_days, details)`."""
+def parse_submit_tail(kind: str, tail: str) -> tuple[str, str]:
+    """Parse prefix `[p]fcf submit` tail into `(category, details)`."""
     k = kind.strip().lower()
     cleaned = tail.strip()
     if k in ("income", "expense"):
         if not cleaned:
-            return "Others", 0, ""
+            return "Others", ""
         valid = INCOME_CATEGORIES if k == "income" else EXPENSE_CATEGORIES
         low = cleaned.lower()
         for cat in valid:
             if low.startswith(cat.lower()) and (len(cleaned) == len(cat) or cleaned[len(cat)].isspace()):
-                return cat, 0, cleaned[len(cat) :].strip()
+                return cat, cleaned[len(cat) :].strip()
         parts = cleaned.split(maxsplit=1)
         try:
             canonical = normalize_category(parts[0], k)
             rest = parts[1].strip() if len(parts) > 1 else ""
-            return canonical, 0, rest
+            return canonical, rest
         except ValueError:
-            return "Others", 0, cleaned
-    if k == "loan":
-        days, details = parse_loan_tail(cleaned)
-        return "", days, details
-    return "", 0, cleaned
+            return "Others", cleaned
+    return "", cleaned
 
 
 def ledger_entry_key(entry: LedgerEntry) -> str:

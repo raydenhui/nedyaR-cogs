@@ -20,7 +20,6 @@ from fcfinance.formatting import (
     build_submissions_embed,
 )
 from fcfinance.models import (
-    ActiveLoan,
     AuditResult,
     ChestResourceItem,
     DiscordProfileBinding,
@@ -107,7 +106,6 @@ def test_transaction_and_overview_embeds():
             total_assets="12,500,000",
             chest_balance="12,500,000",
             member_deposits="50,000,000",
-            outstanding_loans="0",
             operating_income="6,175,595",
             operating_expense="43,675,595",
             net_operating="-37,500,000",
@@ -129,7 +127,6 @@ def test_overview_savings_goal_and_new_embeds():
             total_assets="25,000,000",
             chest_balance="25,000,000",
             member_deposits="25,000,000",
-            outstanding_loans="0",
             operating_income="0",
             operating_expense="0",
             net_operating="0",
@@ -203,8 +200,6 @@ def test_discord_binding_and_submission_created_embeds():
         total_deposit="5,000,000",
         share="25.0%",
         deposit_count="3",
-        arrears="250,000",
-        active_loans=(ActiveLoan("Krile Baldesion", "250,000", "2026-12-20", "0", "250,000"),),
         pending_submissions=1,
         total_withdrawn="1,200,000",
         recent_transactions=(_entry("2026-12-13", "10:00", tx_type="Deposit", amount="500,000"),),
@@ -216,12 +211,11 @@ def test_discord_binding_and_submission_created_embeds():
     me_embed = build_discord_profile_embed(profile, dashboard_url="https://ledger.example.com")
     assert "Krile Baldesion" in me_embed.title
     assert any(f.name == "Bank Balance" and "5,000,000 Gil" in f.value and "1,200,000 Gil" in f.value for f in me_embed.fields)
-    assert any(f.name == "Active Loans" for f in me_embed.fields)
+    assert not any(f.name == "Active Loans" for f in me_embed.fields)
 
     mem_embed = build_members_embed(
         None,
-        [MemberSummary("Krile Baldesion", "5,000,000", "100.0%", "3", "2026-12-13", "0", "0", "0", "Clear", withdrawn="1,200,000")],
-        [],
+        [MemberSummary("Krile Baldesion", "5,000,000", "100.0%", "3", "2026-12-13", withdrawn="1,200,000")],
     )
     assert any("Withdrawn: 1,200,000" in f.value for f in mem_embed.fields)
 

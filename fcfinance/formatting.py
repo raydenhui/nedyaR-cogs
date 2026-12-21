@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from typing import Optional, Sequence
 
 from .models import (
-    ActiveLoan,
     AuditResult,
     ChestResourceItem,
     DiscordProfileBinding,
@@ -49,10 +48,8 @@ def _tx_color(tx_type: str, details: str = "") -> int:
         return COLOR_GREEN
     if "expense" in t:
         return COLOR_RED
-    if "withdraw" in t or "loan" in t:
+    if "withdraw" in t:
         return COLOR_AMBER
-    if "repay" in t:
-        return COLOR_BLUE
     if "refund" in details.lower():
         return COLOR_TEAL
     return COLOR_SLATE
@@ -68,7 +65,6 @@ def build_overview_embed(
         EmbedFieldSpec("Total Assets", f"{overview.total_assets} Gil", True),
         EmbedFieldSpec("Net Chest Balance", f"{overview.chest_balance} Gil", True),
         EmbedFieldSpec("Member Deposits", f"{overview.member_deposits} Gil", True),
-        EmbedFieldSpec("Outstanding Loans", f"{overview.outstanding_loans} Gil", True),
         EmbedFieldSpec("Operating Income", f"{overview.operating_income} Gil", True),
         EmbedFieldSpec("Operating Expense", f"{overview.operating_expense} Gil", True),
         EmbedFieldSpec("Net Operating", f"{overview.net_operating} Gil", True),
@@ -126,7 +122,6 @@ def build_overview_embed(
 def build_members_embed(
     total: Optional[MemberSummary],
     members: Sequence[MemberSummary],
-    active_loans: Sequence[ActiveLoan],
     *,
     fc_name: str = "Free Company",
     dashboard_url: Optional[str] = None,
@@ -141,44 +136,19 @@ def build_members_embed(
             )
             if m.withdrawn not in ("0", "", "-"):
                 line += f" · Withdrawn: {m.withdrawn}"
-            if m.arrears not in ("0", "", "-"):
-                line += f" | Arrears: **{m.arrears}**"
             lines.append(line)
         fields.append(EmbedFieldSpec("Member Contributions", "\n".join(lines)[:1024], False))
 
     if total:
-        fields.append(
-            EmbedFieldSpec(
-                "Summary Totals",
-                (
-                    f"Deposits: **{total.total_deposit} Gil** ({total.deposit_count}x) · "
-                    f"Borrowed: **{total.borrowed}** · Repaid: **{total.repaid}** · "
-                    f"Status: **{total.status}**"
-                ),
-                False,
-            )
-        )
-
-    if active_loans:
-        loan_lines = [
-            (
-                f"**{loan.member}** — Principal: {loan.principal} · Due: {loan.due_date} · "
-                f"Overdue: {loan.overdue_days}d · **Owed: {loan.total_owed} Gil**"
-            )
-            for loan in active_loans
-        ]
-        fields.append(EmbedFieldSpec("Active Loans", "\n".join(loan_lines)[:1024], False))
-        color = COLOR_AMBER
-    else:
-        fields.append(
-            EmbedFieldSpec("Active Loans", "✓ No active loans — all members clear.", False)
-        )
-        color = COLOR_GREEN
+        summary = f"Net Deposits: **{total.total_deposit} Gil** ({total.deposit_count}x)"
+        if total.withdrawn not in ("0", "", "-"):
+            summary += f" · Withdrawn: **{total.withdrawn} Gil**"
+        fields.append(EmbedFieldSpec("Summary Totals", summary, False))
 
     return EmbedSpec(
-        title=f"{fc_name} — Members & Loans",
-        description="Auto-synced member capital shares and loan balances.",
-        color=color,
+        title=f"{fc_name} — Members",
+        description="Auto-synced member deposits, withdrawals, and shares.",
+        color=COLOR_GREEN,
         fields=tuple(fields),
         footer="Synced from CompanyLedger-Server",
         url=dashboard_url,
@@ -347,9 +317,6 @@ def build_log_confirmation_embed(
         "withdrawal": "Member Withdrawal",
         "income": "Company Income",
         "expense": "Company Expense",
-        "loan": "Member Loan",
-        "repay": "Loan Repayment",
-        "repayment": "Loan Repayment",
     }
     label = kind_labels.get(tx.kind.lower(), tx.kind.title())
     fields: list[EmbedFieldSpec] = [
@@ -361,8 +328,6 @@ def build_log_confirmation_embed(
         fields.append(EmbedFieldSpec("Member", tx.member, True))
     if tx.category:
         fields.append(EmbedFieldSpec("Category", tx.category, True))
-    if tx.kind.lower() == "loan":
-        fields.append(EmbedFieldSpec("No-Interest Period", f"{tx.no_interest_days} days", True))
     if tx.details:
         fields.append(EmbedFieldSpec("Details", tx.details[:1024], False))
 
@@ -579,15 +544,8 @@ def build_discord_profile_embed(
         EmbedFieldSpec("Account Role", f"{profile.role.title()} ({profile.username})", True),
         EmbedFieldSpec("Account Status", "Active ✓" if profile.is_active else "Disabled", True),
         EmbedFieldSpec("Bank Balance", bal_txt, True),
-        EmbedFieldSpec("Outstanding Loans", f"{profile.arrears} Gil", True),
         EmbedFieldSpec("Pending Proposals", str(profile.pending_submissions), True),
     ]
-    if profile.active_loans:
-        loan_lines = [
-            f"• Principal {l.principal} · Due {l.due_date} · **Owed {l.total_owed} Gil**"
-            for l in profile.active_loans[:5]
-        ]
-        fields.append(EmbedFieldSpec("Active Loans", "\n".join(loan_lines)[:1024], False))
     if profile.recent_transactions:
         tx_lines = [
             f"`{tx.date}` **{tx.tx_type}** ({tx.amount} Gil){' — ' + tx.details if tx.details else ''}"

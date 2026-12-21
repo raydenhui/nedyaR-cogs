@@ -30,7 +30,6 @@ from ..models import (
     normalize_category,
     normalize_date_iso,
     parse_gil,
-    parse_loan_tail,
     parse_submit_tail,
 )
 from .slash_cmds import SubmissionReviewView
@@ -92,10 +91,10 @@ class FinanceCommands(MixinMeta):
 
         await ctx.send(embed=to_discord_embed(spec))
 
-    @fcfinance.command(name="members", aliases=["loans"])
+    @fcfinance.command(name="members")
     @commands.guild_only()
     async def fc_members(self, ctx: commands.Context):
-        """Show member deposit shares, totals, and active loans."""
+        """Show member deposit balances, withdrawals, and shares."""
         ctx_server = await self._require_server(ctx)
         if ctx_server is None:
             return
@@ -103,9 +102,9 @@ class FinanceCommands(MixinMeta):
 
         async with ctx.typing():
             try:
-                total, members, active_loans = await client.fetch_members()
+                total, members = await client.fetch_members()
                 spec = build_members_embed(
-                    total, members, active_loans, dashboard_url=server_url
+                    total, members, dashboard_url=server_url
                 )
             except Exception as exc:
                 await self._send_api_error(ctx, exc)
@@ -304,7 +303,7 @@ class FinanceCommands(MixinMeta):
     @fcfinance.command(name="me", aliases=["profile"])
     @commands.guild_only()
     async def fc_me(self, ctx: commands.Context):
-        """Show your linked CompanyLedger character, deposits, loans, and pending proposals."""
+        """Show your linked CompanyLedger character, balance, and pending proposals."""
         ctx_server = await self._require_server(ctx)
         if ctx_server is None:
             return
@@ -344,20 +343,19 @@ class FinanceCommands(MixinMeta):
         `[p]fcf submit expense mrm 150k Restocked tanks`
         """
         norm_kind = kind.strip().lower()
-        if norm_kind not in ("deposit", "withdraw", "withdrawal", "income", "expense", "loan", "repay", "repayment"):
+        if norm_kind not in ("deposit", "withdraw", "withdrawal", "income", "expense"):
             await ctx.send(
-                "Kind must be one of `deposit`, `withdraw`, `income`, `expense`, `loan`, or `repay`."
+                "Kind must be one of `deposit`, `withdraw`, `income`, or `expense`."
             )
             return
         try:
             parsed_amount = parse_gil(amount)
-            cat, no_interest_days, details = parse_submit_tail(norm_kind, tail)
+            cat, details = parse_submit_tail(norm_kind, tail)
             tx = TransactionInput(
                 kind=norm_kind,
                 amount=parsed_amount,
                 date_str=normalize_date_iso(),
                 category=cat,
-                no_interest_days=no_interest_days,
                 details=details,
             )
         except ValueError as exc:
@@ -563,58 +561,6 @@ class FinanceCommands(MixinMeta):
             tx = TransactionInput(
                 kind="expense",
                 category=canonical,
-                amount=parsed_amount,
-                date_str=normalize_date_iso(),
-                details=details,
-            )
-        except ValueError as exc:
-            await ctx.send(str(exc))
-            return
-        await self._submit_transaction(ctx, tx)
-
-    @fc_log.command(name="loan")
-    @commands.guild_only()
-    async def fc_log_loan(
-        self,
-        ctx: commands.Context,
-        member: str,
-        amount: str,
-        *,
-        tail: str = "",
-    ):
-        """Log a member loan: `[p]fcf log loan "Urianger Augurelt" 1m [no_interest_days] [details]`."""
-        try:
-            parsed_amount = parse_gil(amount)
-            days, details = parse_loan_tail(tail)
-            tx = TransactionInput(
-                kind="loan",
-                member=member,
-                amount=parsed_amount,
-                date_str=normalize_date_iso(),
-                no_interest_days=days,
-                details=details,
-            )
-        except ValueError as exc:
-            await ctx.send(str(exc))
-            return
-        await self._submit_transaction(ctx, tx)
-
-    @fc_log.command(name="repay", aliases=["repayment"])
-    @commands.guild_only()
-    async def fc_log_repay(
-        self,
-        ctx: commands.Context,
-        member: str,
-        amount: str,
-        *,
-        details: str = "",
-    ):
-        """Log a member loan repayment."""
-        try:
-            parsed_amount = parse_gil(amount)
-            tx = TransactionInput(
-                kind="repay",
-                member=member,
                 amount=parsed_amount,
                 date_str=normalize_date_iso(),
                 details=details,
